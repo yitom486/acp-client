@@ -1,4 +1,4 @@
-import type { AcpSessionRestoreAttempt, AcpSessionRestoreMethod } from '../domain/contracts'
+import type { AcpSessionRestoreAttempt, AcpSessionRestoreMethod, AcpSessionRestorePolicy } from '../domain/contracts'
 import { mergeTopLevelModelsIntoConfigOptions } from '../domain/session/config-options'
 import type { AcpRpcRequest } from '../ports'
 
@@ -10,6 +10,7 @@ export interface RestoreOrCreateSessionInput {
   resumeSessionId: string | null
   resumeSupported: boolean
   loadSupported: boolean
+  restorePolicy?: AcpSessionRestorePolicy
   mcpServers?: unknown[]
   /** Default true: never silently remove tools after a failed session/new. */
   preserveMcpOnRetry?: boolean
@@ -31,6 +32,15 @@ export interface RestoreOrCreateSessionResult {
   sessionRestored: boolean
   requestedSessionId?: string
   restoreAttempts: AcpSessionRestoreAttempt[]
+}
+
+export class AcpSessionRestoreError extends Error {
+  constructor(
+    readonly requestedSessionId: string,
+    readonly restoreAttempts: AcpSessionRestoreAttempt[],
+  ) {
+    super(`Unable to restore session ${requestedSessionId}`)
+  }
 }
 
 const utf8Encoder = new TextEncoder()
@@ -151,6 +161,9 @@ export async function restoreOrCreateAcpSession(
           cwd: input.cwd,
           mcpServers: input.mcpServers ?? [],
         })) as Record<string, unknown>
+        if (input.restorePolicy === 'restore-only' && typeof result.sessionId === 'string' && result.sessionId !== resumeId) {
+          throw new Error(`Agent restored a different session: ${result.sessionId}`)
+        }
         restoreAttempts.push({ method, ok: true, tries: tryIndex })
         log('info', 'session restore ok', { method: rpcMethod, sessionId: resumeId })
         return result
@@ -258,6 +271,11 @@ export async function restoreOrCreateAcpSession(
     }
   } else if (resumeId && !input.loadSupported) {
     log('info', 'skip session/load：Agent 未声明 loadSession 能力')
+  }
+
+  if (input.restorePolicy === 'restore-only') {
+    if (!resumeId) throw new Error('restore-only requires resumeSessionId')
+    throw new AcpSessionRestoreError(resumeId, restoreAttempts)
   }
 
   log('info', 'falling back to session/new', { resumeId, restoreAttempts })

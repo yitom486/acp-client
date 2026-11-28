@@ -1,0 +1,63 @@
+import type { AcpConfigOption, AppError } from '../contracts'
+import { parseAcpConfigOptions } from './config-options'
+
+export type AcpPromptStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
+export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
+
+type SessionUpdateEvent = { sessionId: string; raw: Record<string, unknown> } & (
+  | { type: 'message_delta'; role: 'user' | 'agent' | 'thought'; content: Record<string, unknown>; text?: string }
+  | { type: 'tool_call'; toolCallId: string; phase: 'created' | 'updated'; status?: AcpToolCallStatus; title?: string }
+  | { type: 'config_options'; options: AcpConfigOption[] }
+  | { type: 'update'; updateType: string }
+)
+
+export type AcpSessionEvent = SessionUpdateEvent
+  | { type: 'prompt_finished'; sessionId: string; stopReason: AcpPromptStopReason | 'unknown'; raw: unknown }
+  | { type: 'prompt_failed'; sessionId: string; error: AppError }
+
+export type AcpSessionEventListener = (event: AcpSessionEvent) => void
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
+  return value as Record<string, unknown>
+}
+
+export function normalizeSessionUpdate(raw: Record<string, unknown>): AcpSessionEvent | undefined {
+  const { sessionId } = raw
+  const update = asRecord(raw.update)
+  const updateType = update?.sessionUpdate
+  if (typeof sessionId !== 'string' || typeof updateType !== 'string') return undefined
+  const base = { sessionId, raw }
+  const role = updateType === 'agent_message_chunk' ? 'agent'
+    : updateType === 'user_message_chunk' ? 'user'
+    : updateType === 'agent_thought_chunk' ? 'thought' : undefined
+  const content = asRecord(update?.content)
+  if (role && content) {
+    const text = content.type === 'text' && typeof content.text === 'string' ? content.text : undefined
+    return { ...base, type: 'message_delta', role, content, text }
+  }
+  if ((updateType === 'tool_call' || updateType === 'tool_call_update') && typeof update?.toolCallId === 'string') {
+    const status = update.status
+    return {
+      ...base,
+      type: 'tool_call',
+      phase: updateType === 'tool_call' ? 'created' : 'updated',
+      toolCallId: update.toolCallId,
+      status: status === 'pending' || status === 'in_progress' || status === 'completed' || status === 'failed'
+        ? status : undefined,
+      title: typeof update.title === 'string' ? update.title : undefined,
+    }
+  }
+  if (updateType === 'config_option_update') {
+    return { ...base, type: 'config_options', options: parseAcpConfigOptions(update?.configOptions) }
+  }
+  return { ...base, type: 'update', updateType }
+}
+
+export function readPromptStopReason(raw: unknown): AcpPromptStopReason | 'unknown' {
+  const reason = asRecord(raw)?.stopReason
+  switch (reason) {
+    case 'end_turn': case 'max_tokens': case 'max_turn_requests': case 'refusal': case 'cancelled': return reason
+    default: return 'unknown'
+  }
+}

@@ -43,6 +43,7 @@ export interface HostTerminalPort {
   waitForExit(terminalId: string): Promise<HostTerminalExitStatus>
   kill(terminalId: string): Record<string, never>
   release(terminalId: string): Record<string, never>
+  releaseSession?(sessionId: string): void
   releaseAll(): void
 }
 

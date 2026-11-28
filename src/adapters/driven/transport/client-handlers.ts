@@ -18,6 +18,10 @@ function toServerError(error: unknown, fallback: string): RequestError {
   return new RequestError(-32000, error instanceof Error ? error.message : fallback)
 }
 
+function requireCapability(enabled: boolean | undefined, method: string): void {
+  if (enabled === false) throw new RequestError(-32601, `Host capability disabled: ${method}`)
+}
+
 /**
  * Registers Agent -> Client JSON-RPC callbacks (permission, fs, terminal,
  * session/update) onto the official `@agentclientprotocol/sdk` ClientApp.
@@ -50,6 +54,7 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
   })
 
   app.onRequest(methods.client.fs.readTextFile, async (ctx) => {
+    requireCapability(deps.hostCapabilities?.readTextFile, 'fs/read_text_file')
     const workspaceRoot = deps.getWorkspaceRoot()
     const filePath = ctx.params.path
     const sessionId =
@@ -74,6 +79,7 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
   })
 
   app.onRequest(methods.client.fs.writeTextFile, async (ctx) => {
+    requireCapability(deps.hostCapabilities?.writeTextFile, 'fs/write_text_file')
     const workspaceRoot = deps.getWorkspaceRoot()
     const filePath = ctx.params.path
     const content = ctx.params.content
@@ -93,6 +99,7 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
   })
 
   app.onRequest(methods.client.terminal.create, async (ctx) => {
+    requireCapability(deps.hostCapabilities?.terminal, 'terminal/create')
     const workspaceRoot = deps.getWorkspaceRoot()
     const sessionId = ctx.params.sessionId
     const command = ctx.params.command
@@ -116,6 +123,7 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
   })
 
   app.onRequest(methods.client.terminal.output, async (ctx) => {
+    requireCapability(deps.hostCapabilities?.terminal, 'terminal/output')
     const terminalId = ctx.params.terminalId
     const sessionId =
       typeof (ctx.params as { sessionId?: unknown })?.sessionId === 'string'
@@ -131,6 +139,7 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
   })
 
   app.onRequest(methods.client.terminal.waitForExit, async (ctx) => {
+    requireCapability(deps.hostCapabilities?.terminal, 'terminal/wait_for_exit')
     const terminalId = ctx.params.terminalId
     const sessionId =
       typeof (ctx.params as { sessionId?: unknown })?.sessionId === 'string'
@@ -146,6 +155,7 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
   })
 
   app.onRequest(methods.client.terminal.kill, async (ctx) => {
+    requireCapability(deps.hostCapabilities?.terminal, 'terminal/kill')
     const terminalId = ctx.params.terminalId
     const sessionId =
       typeof (ctx.params as { sessionId?: unknown })?.sessionId === 'string'
@@ -161,6 +171,7 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
   })
 
   app.onRequest(methods.client.terminal.release, async (ctx) => {
+    requireCapability(deps.hostCapabilities?.terminal, 'terminal/release')
     const terminalId = ctx.params.terminalId
     const sessionId =
       typeof (ctx.params as { sessionId?: unknown })?.sessionId === 'string'

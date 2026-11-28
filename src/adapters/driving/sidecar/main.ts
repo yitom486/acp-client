@@ -3,10 +3,13 @@ import * as readline from 'node:readline'
 import { randomUUID } from 'node:crypto'
 import { ACP_CLIENT_VERSION } from '../../../version'
 import { getDefaultRuntimeRegistry } from '../../../bootstrap/default-ports'
+import { clientError } from '../../../application/client-error'
 import {
   emptyAcpAuthPreflight,
   type AcpConnectionStatus,
+  type AcpErrorStage,
   type AcpPermissionOutcome,
+  type AppError,
 } from '../../../domain/contracts'
 import { parseAcpConfigOptions } from '../../../domain/session/config-options'
 import { isAcpPermissionOutcome } from '../../../domain/session/permission'
@@ -29,6 +32,28 @@ function sendError(id: string | number | null, code: number, message: string, da
   process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id, error: { code, message, data } }) + '\n')
 }
 
+function sendClientError(id: string | number, error: AppError, fallback = -32000) {
+  const codes = {
+    ACP_NOT_CONNECTED: -32002,
+    ACP_UNSUPPORTED: -32601,
+    INVALID_ARGUMENT: -32602,
+    CANCELLED: -32800,
+    UNAUTHORIZED: -32000,
+  } as const
+  sendError(id, codes[error.code as keyof typeof codes] ?? fallback, error.message, error)
+}
+
+function sendClientUnavailable(id: string | number, stage: AcpErrorStage) {
+  sendClientError(id, clientError(stage, 'ACP_NOT_CONNECTED', 'Client not connected'))
+}
+
+function sendSessionUnavailable(id: string | number, stage: AcpErrorStage, sessionId: unknown) {
+  sendClientError(id, {
+    ...clientError(stage, 'INVALID_STATE', `Session ${sessionId} not found`),
+    nextAction: 'check_session',
+  }, -32004)
+}
+
 let client: AcpClient | null = null
 let connectionGeneration = 0
 const activeSessions = new Map<string, AcpSessionHandle>()
@@ -37,7 +62,6 @@ const pendingPermissions = new Map<string, {
   params: Record<string, unknown>
   finish: (outcome: AcpPermissionOutcome, reason?: PermissionCancellation) => void
 }>()
-let suppressUpdates = false
 
 function cancelPermissionsOnDisconnect() {
   for (const pending of pendingPermissions.values()) {
@@ -195,6 +219,8 @@ async function handleRpcRequest(id: string | number, method: string, params: any
           quotaCacheTtlMs,
           maxReadBytes,
           terminalOutputByteLimit,
+          hostCapabilities,
+          resources,
         } = params ?? {}
         const effectivePermissionTimeoutMs =
           typeof permissionTimeoutMs === 'number' && Number.isFinite(permissionTimeoutMs) && permissionTimeoutMs >= 0
@@ -222,6 +248,8 @@ async function handleRpcRequest(id: string | number, method: string, params: any
           quotaCacheTtlMs,
           maxReadBytes,
           terminalOutputByteLimit,
+          hostCapabilities,
+          resources,
           callbacks: {
             onStatusChange: (status: AcpConnectionStatus, detail?: string) => {
               if (generation !== connectionGeneration) return
@@ -230,11 +258,10 @@ async function handleRpcRequest(id: string | number, method: string, params: any
             },
             onSessionUpdate: (update: Record<string, unknown>) => {
               if (generation !== connectionGeneration) return
-              if (suppressUpdates) {
-                sendNotification('session/update', { ...update, suppressed: true })
-              } else {
-                sendNotification('session/update', update)
-              }
+              sendNotification('session/update', update)
+            },
+            onSessionEvent: (event) => {
+              if (generation === connectionGeneration) sendNotification('session/event', event)
             },
             onStderrLine: (line: string) => {
               if (generation !== connectionGeneration) return
@@ -278,7 +305,7 @@ async function handleRpcRequest(id: string | number, method: string, params: any
           return
         }
         if (!connectResult.ok) {
-          sendError(id, -32001, connectResult.error.message, connectResult.error)
+          sendClientError(id, connectResult.error, -32001)
           return
         }
 
@@ -295,8 +322,7 @@ async function handleRpcRequest(id: string | number, method: string, params: any
 
     case 'client/authenticate': {
       if (!client) {
-        sendError(id, -32002, 'Client not connected')
-        return
+        return sendClientUnavailable(id, 'authenticate')
       }
       const { methodId } = params ?? {}
       if (typeof methodId !== 'string' || !methodId.trim()) {
@@ -305,7 +331,7 @@ async function handleRpcRequest(id: string | number, method: string, params: any
       }
       const result = await client.authenticate(methodId)
       if (!result.ok) {
-        sendError(id, result.error.code === 'INVALID_ARGUMENT' ? -32602 : -32000, result.error.message, result.error)
+        sendClientError(id, result.error)
         return
       }
       sendResponse(id, { success: true })
@@ -316,31 +342,38 @@ async function handleRpcRequest(id: string | number, method: string, params: any
       try {
         const current = client
         if (!current) {
-          sendError(id, -32002, 'Client not connected')
-          return
+          return sendClientUnavailable(id, 'open_session')
         }
 
-        const { resumeSessionId, mcpServers } = params ?? {}
+        const { resumeSessionId, restorePolicy, mcpServers, codeMode } = params ?? {}
         const sessionResult = await current.createSession({
           resumeSessionId: resumeSessionId ?? null,
+          restorePolicy,
           mcpServers: mcpServers ?? [],
+          codeMode,
         })
 
         if (!sessionResult.ok) {
-          sendError(id, sessionResult.error.code === 'UNAUTHORIZED' ? -32000 : -32003, sessionResult.error.message, sessionResult.error)
+          sendClientError(id, sessionResult.error, -32003)
           return
         }
 
         const handle = sessionResult.value
-        const availableCommands = await current.waitForAvailableCommands(handle.sessionId, 150)
         if (client !== current || !current.isConnected) {
           sendError(id, -32800, 'Connection changed while opening session')
           return
         }
         activeSessions.set(handle.sessionId, handle)
+        const availableCommands = await current.waitForAvailableCommands(handle.sessionId, 150)
+        if (client !== current || !current.isConnected || activeSessions.get(handle.sessionId) !== handle) {
+          sendError(id, -32800, 'Connection or session changed while opening session')
+          return
+        }
         sendResponse(id, {
           sessionId: handle.sessionId,
           restoreMethod: handle.restoreMethod,
+          openReport: handle.openReport,
+          resourceReport: handle.resourceReport,
           ...(availableCommands ? { availableCommands } : {}),
           configOptions: handle.configOptions,
           modelOptions: extractModelOptions(handle.configOptions),
@@ -356,13 +389,12 @@ async function handleRpcRequest(id: string | number, method: string, params: any
         const { sessionId, promptText, timeoutMs, idleTimeoutMs, maxDurationMs, images } = params ?? {}
         const session = activeSessions.get(sessionId)
         if (!session) {
-          sendError(id, -32004, `Session ${sessionId} not found`)
-          return
+          return sendSessionUnavailable(id, 'prompt', sessionId)
         }
 
         const promptResult = await session.prompt(promptText, { timeoutMs, idleTimeoutMs, maxDurationMs, images })
         if (!promptResult.ok) {
-          sendError(id, promptResult.error.code === 'UNAUTHORIZED' ? -32000 : -32005, promptResult.error.message, promptResult.error)
+          sendClientError(id, promptResult.error, -32005)
           return
         }
 
@@ -374,30 +406,13 @@ async function handleRpcRequest(id: string | number, method: string, params: any
     }
 
     case 'agent/request': {
-      // Generic passthrough for agent-side methods the engine has no dedicated
-      // wrapper for (e.g. `session/load` transcript replay). Streaming
-      // `session/update` notifications keep flowing to the host, which
-      // correlates them with this request id.
-      try {
-        if (!client) {
-          sendError(id, -32002, 'Client not connected')
-          return
-        }
-        const { method: agentMethod, params: agentParams } = params ?? {}
-        if (typeof agentMethod !== 'string' || !agentMethod) {
-          sendError(id, -32602, 'agent/request needs a method string')
-          return
-        }
-        const agent = (client as any).sdkConnection?.agent
-        if (!agent) {
-          sendError(id, -32002, 'Agent connection not available')
-          return
-        }
-        const result = await agent.request(agentMethod, agentParams ?? {})
-        sendResponse(id, { result: result ?? null })
-      } catch (err: any) {
-        sendError(id, -32000, err?.message ?? String(err))
+      if (!client) {
+        return sendClientUnavailable(id, 'agent_request')
       }
+      const { method: agentMethod, params: agentParams } = params ?? {}
+      const result = await client.requestAgent(agentMethod, agentParams ?? {})
+      if (!result.ok) return sendClientError(id, result.error)
+      sendResponse(id, { result: result.value ?? null })
       break
     }
 
@@ -406,13 +421,12 @@ async function handleRpcRequest(id: string | number, method: string, params: any
         const { sessionId, configId, value } = params ?? {}
         const session = activeSessions.get(sessionId)
         if (!session) {
-          sendError(id, -32004, `Session ${sessionId} not found`)
-          return
+          return sendSessionUnavailable(id, 'configure', sessionId)
         }
 
         const res = await session.setConfigOption(configId, value)
         if (!res.ok) {
-          sendError(id, -32006, res.error.message, res.error)
+          sendClientError(id, res.error, -32006)
           return
         }
 
@@ -430,45 +444,28 @@ async function handleRpcRequest(id: string | number, method: string, params: any
     }
 
     case 'session/list': {
-      try {
-        if (!client) {
-          sendError(id, -32002, 'Client not connected')
-          return
-        }
-        const { cwd, cursor } = params ?? {}
-        const agent = (client as any).sdkConnection?.agent
-        if (!agent) {
-          sendError(id, -32002, 'Agent connection not available')
-          return
-        }
-        const listResp = await agent.request('session/list', { cwd, cursor })
-        sendResponse(id, {
-          sessions: listResp?.sessions ?? [],
-          cursor: listResp?.cursor ?? null,
-          verified: true,
-        })
-      } catch (err: any) {
-        sendError(id, -32000, err?.message ?? String(err))
+      if (!client) {
+        return sendClientUnavailable(id, 'list_sessions')
       }
+      const { cwd, cursor } = params ?? {}
+      const result = await client.listSessions({ cwd, cursor })
+      if (!result.ok) return sendClientError(id, result.error)
+      sendResponse(id, { ...result.value, cursor: result.value.nextCursor, verified: true })
       break
     }
 
+    case 'session/close':
     case 'session/delete': {
-      try {
-        if (!client) {
-          sendError(id, -32002, 'Client not connected')
-          return
-        }
-        const { sessionId } = params ?? {}
-        const agent = (client as any).sdkConnection?.agent
-        if (agent && sessionId) {
-          await agent.request('session/delete', { sessionId })
-        }
-        activeSessions.delete(sessionId)
-        sendResponse(id, { success: true })
-      } catch (err: any) {
-        sendError(id, -32000, err?.message ?? String(err))
+      const current = client
+      if (!current) {
+        return sendClientUnavailable(id, method === 'session/close' ? 'close_session' : 'delete_session')
       }
+      const { sessionId } = params ?? {}
+      const result = await (method === 'session/close' ? current.closeSession(sessionId) : current.deleteSession(sessionId))
+      if (!result.ok) return sendClientError(id, result.error)
+      if (client !== current) return sendError(id, -32800, 'Connection changed during session operation')
+      activeSessions.delete(sessionId)
+      sendResponse(id, { success: true })
       break
     }
 
@@ -501,8 +498,7 @@ async function handleRpcRequest(id: string | number, method: string, params: any
     case 'session/cancel': {
       const { sessionId } = params ?? {}
       if (!client) {
-        sendError(id, -32002, 'Client not connected')
-        return
+        return sendClientUnavailable(id, 'cancel')
       }
       if (typeof sessionId !== 'string' || !sessionId) {
         sendError(id, -32602, 'session/cancel needs a sessionId')
@@ -510,7 +506,7 @@ async function handleRpcRequest(id: string | number, method: string, params: any
       }
       const result = await client.cancelSession(sessionId)
       if (!result.ok) {
-        sendError(id, -32000, result.error.message, result.error)
+        sendClientError(id, result.error)
         return
       }
       sendResponse(id, { success: true })

@@ -98,6 +98,14 @@ describe('AcpClientEngine (pure in-memory hexagonal core test — zero OS proces
             availableCommands: [{ name: 'review', description: 'Code review' }],
           },
         })
+        capturedHandlers?.onSessionUpdate({
+          sessionId: 'sess-1',
+          update: { sessionUpdate: 'tool_call_update', toolCallId: 'tool-1', status: 'completed' },
+        })
+        capturedHandlers?.onSessionUpdate({
+          sessionId: 'sess-1',
+          update: { sessionUpdate: 'config_option_update', configOptions: [{ configId: 'model', currentValue: 'a' }] },
+        })
         return { stopReason: 'end_turn' } as T
       },
       async notify(method: string, params?: unknown): Promise<void> {
@@ -163,11 +171,25 @@ describe('AcpClientEngine (pure in-memory hexagonal core test — zero OS proces
     expect(opened).toMatchObject({ ok: true, value: { sessionId: 'sess-1', restoreMethod: 'new' } })
 
     // Prompt + passive available_commands observation
+    const listener = vi.fn()
+    const irrelevantListener = vi.fn()
+    const unsubscribe = engine.subscribeSession('sess-1', listener)
+    engine.subscribeSession('other-session', irrelevantListener)
     const prompted = await engine.promptSession('sess-1', 'hello')
     expect(prompted).toEqual({ ok: true, value: { stopReason: 'end_turn' } })
     expect(engine.getAvailableCommands('sess-1')).toEqual([
       { name: 'review', description: 'Code review' },
     ])
+    expect(listener.mock.calls.map(([event]) => event)).toMatchObject([
+      { type: 'update', updateType: 'available_commands_update', sessionId: 'sess-1' },
+      { type: 'tool_call', phase: 'updated', toolCallId: 'tool-1', status: 'completed', sessionId: 'sess-1' },
+      { type: 'config_options', options: [{ configId: 'model', currentValue: 'a' }], sessionId: 'sess-1' },
+      { type: 'prompt_finished', stopReason: 'end_turn', sessionId: 'sess-1' },
+    ])
+    expect(irrelevantListener).not.toHaveBeenCalled()
+    unsubscribe()
+    await engine.promptSession('sess-1', 'another prompt')
+    expect(listener).toHaveBeenCalledTimes(4)
 
     // Quota probe through plugin port
     const quota = await engine.getQuota('sess-1')

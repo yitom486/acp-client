@@ -1,4 +1,4 @@
-import type { AcpAuthMethod, AcpPermissionOutcome } from '../domain/contracts'
+import type { AcpAuthMethod, AcpHostCapabilities, AcpPermissionOutcome } from '../domain/contracts'
 import type { ManagedAgentProcess } from './process-launcher'
 
 /** Default control-plane RPC timeout: 120s */
@@ -79,12 +79,14 @@ export interface AgentTransportHandlers {
   onActivity?: (sessionId?: string) => void
   onPauseActivity?: (sessionId?: string) => () => void
   maxReadBytes?: number
+  hostCapabilities?: AcpHostCapabilities
 }
 
 export interface AgentTransportConnection {
   readonly endpoint: AgentRpcEndpoint
   /** Raw underlying SDK agent handle when using the official ACP SDK adapter */
   readonly rawAgent?: unknown
+  releaseSession?(sessionId: string): void
   close(): void
 }
 

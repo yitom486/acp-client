@@ -367,6 +367,9 @@ export function createSdkTransportAdapter(deps: {
       return {
         endpoint,
         rawAgent: connection.agent,
+        releaseSession(sessionId) {
+          terminals.releaseSession?.(sessionId)
+        },
         close() {
           try {
             terminals.releaseAll()

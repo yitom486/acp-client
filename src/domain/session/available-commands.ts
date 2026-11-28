@@ -65,7 +65,7 @@ export function formatCommandPrompt(name: string, args?: string): string {
 
 export class AvailableCommandsCache {
   private bySession = new Map<string, AcpAvailableCommand[]>()
-  private waiters = new Map<string, Array<(c: AcpAvailableCommand[]) => void>>()
+  private waiters = new Map<string, Array<(c: AcpAvailableCommand[] | undefined) => void>>()
 
   /** Feed every session/update params object; returns true if it was a commands update. */
   observe(params: unknown): boolean {
@@ -99,7 +99,7 @@ export class AvailableCommandsCache {
         }
         resolve(c)
       }
-      const fn = (c: AcpAvailableCommand[]) => done(c)
+      const fn = (c: AcpAvailableCommand[] | undefined) => done(c)
       const timer = setTimeout(() => done(undefined), timeoutMs)
       const list = this.waiters.get(sessionId) ?? []
       list.push(fn)
@@ -109,9 +109,13 @@ export class AvailableCommandsCache {
 
   delete(sessionId: string): void {
     this.bySession.delete(sessionId)
+    const waiters = this.waiters.get(sessionId)
+    this.waiters.delete(sessionId)
+    for (const resolve of waiters ?? []) resolve(undefined)
   }
 
   clear(): void {
     this.bySession.clear()
+    for (const sessionId of this.waiters.keys()) this.delete(sessionId)
   }
 }

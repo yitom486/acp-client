@@ -251,6 +251,54 @@ const client = new AcpClient({
 
 Antigravity bridge 0.1.24 / 0.1.25 / 0.1.26 supports `resources.directory` through `_meta.appResources.directory` and private temporary additional workspaces. Rules and Skills are session-scoped, without changing cwd or global authentication. Unknown bridge versions retain compatibility delivery. Orderly close/delete/shutdown remove bridge-owned resources; forced termination cannot guarantee cleanup.
 
+## 会话管理与事件
+
+`client.listSessions({ cwd, cursor })` 返回 `{ sessions, nextCursor }`。`cwd` 可选，传入时使用绝对路径。把 `nextCursor` 作为下一次的 `cursor`，直到 `nextCursor === null`。`client.closeSession(sessionId)` 关闭会话，`client.deleteSession(sessionId)` 删除 Agent 端的会话记录。也可以使用 `session.close()` 和 `session.delete()`。这些操作以 `initialize` 中的会话能力为准，缺少对应能力时返回 `ACP_UNSUPPORTED`。关闭或删除成功后，SDK 清理对应的本地会话状态。
+
+从历史记录继续时，可以要求恢复同一个会话：
+
+```ts
+const opened = await client.createSession({
+  resumeSessionId: savedSessionId,
+  restorePolicy: 'restore-only',
+})
+
+if (!opened.ok) {
+  console.log(opened.error.code, opened.error.nextAction, opened.error.restoreAttempts)
+} else {
+  const { openReport } = opened.value
+  console.log(openReport.sessionId, openReport.restoreMethod, openReport.mcpStatus)
+}
+```
+
+默认的 `restore-or-create` 保留恢复失败后创建新会话的行为。`openReport` 提供请求和最终会话 ID、恢复方式、原会话是否恢复、已尝试的恢复方式，以及 `mcpStatus`。`accepted` 表示成功的 ACP 请求携带了 MCP 描述符。工具发现和执行状态由 MCP 健康监测提供。`restore-only` 尝试失败时返回 `ACP_SESSION_RESTORE_FAILED`、`requestedSessionId` 和 `restoreAttempts`，由宿主决定是否开启新会话。
+
+在客户端构造时设置 `callbacks.onSessionEvent` 可接收所有会话的事件，包括打开会话期间的更新。已知会话 ID 时，可用 `client.subscribeSession(sessionId, listener)` 或 `session.subscribe(listener)` 订阅。两种订阅都会返回取消函数。关闭、删除或断开时会释放相关订阅。
+
+| 事件 `type` | 可读取的数据 |
+| --- | --- |
+| `message_delta` | `role`、`content`，文本消息还有 `text` |
+| `tool_call` | `toolCallId`、`phase`，Agent 提供时还有 `status` 和 `title` |
+| `config_options` | 归一化的 `options` |
+| `update` | `updateType` 和原始更新，适用于其他 ACP 更新与扩展 |
+| `prompt_finished` | Agent 返回的 `stopReason` 和响应 |
+| `prompt_failed` | SDK 的结构化 `error` |
+
+通知保留 `raw` 原始数据，现有 `onSessionUpdate` 回调也可继续使用。断开连接时，在途 prompt 的结果可以返回 `CANCELLED`。错误保留 `code` 和 `message`，支持按 `stage` 和 `nextAction` 决定处理方式，Agent 返回数字错误码时可读取 `rpcCode`。`client.requestAgent(method, params)` 提供原始 RPC 转发。涉及会话状态的操作应使用对应的会话方法，让 SDK 同步维护本地状态。
+
+### 宿主提供的文件和终端能力
+
+在 `AcpClient` 构造参数中设置 `hostCapabilities`，例如对当前工作区只开放文本读取：
+
+```ts
+const client = new AcpClient({
+  workspaceRoot,
+  hostCapabilities: { readTextFile: true, writeTextFile: false, terminal: false },
+})
+```
+
+每项省略时默认为 `true`。SDK 在 ACP 握手时声明配置，并拒绝 Agent 发来的已禁用宿主回调。这些开关适用于通过 ACP 向宿主发起的操作。Agent 子进程自身的文件访问和命令执行由其运行时权限与操作系统约束。
+
 ## MCP 长会话恢复
 
 ### 公共客户端接入

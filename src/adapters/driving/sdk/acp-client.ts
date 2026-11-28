@@ -10,12 +10,16 @@ import { createDefaultAcpPorts } from '../../../bootstrap/default-ports'
 import type {
   AcpAgentQuota,
   AcpConnectionStatus,
+  AcpListSessionsOptions,
+  AcpSessionOpenReport,
+  AcpSessionPage,
   AcpSessionRestoreMethod,
   AppError,
   AppResourceReport,
   Result,
 } from '../../../domain/contracts'
 import type { AcpAvailableCommand } from '../../../domain/session/available-commands'
+import type { AcpSessionEventListener } from '../../../domain/session/session-events'
 import type {
   AcpRuntimePlugin,
   AgentInitializeResponse,
@@ -38,6 +42,14 @@ export class AcpSessionHandle {
     public readonly restoreMethod: AcpSessionRestoreMethod,
     public readonly configOptions?: unknown,
     public readonly resourceReport?: AppResourceReport | null,
+    public readonly openReport: AcpSessionOpenReport = {
+      sessionId,
+      requestedSessionId: restoreMethod === 'new' ? null : sessionId,
+      restoreMethod,
+      sessionRestored: restoreMethod !== 'new',
+      restoreAttempts: [],
+      mcpStatus: 'none',
+    },
   ) {}
 
   async prompt(promptText: string, options?: AcpPromptOptions): Promise<Result<unknown, AppError>> {
@@ -58,6 +70,18 @@ export class AcpSessionHandle {
 
   cancel(): Promise<Result<void, AppError>> {
     return this.client.cancelSession(this.sessionId)
+  }
+
+  close(): Promise<Result<void, AppError>> {
+    return this.client.closeSession(this.sessionId)
+  }
+
+  delete(): Promise<Result<void, AppError>> {
+    return this.client.deleteSession(this.sessionId)
+  }
+
+  subscribe(listener: AcpSessionEventListener): () => void {
+    return this.client.subscribeSession(this.sessionId, listener)
   }
 
   async setConfigOption(configId: string, value: string | boolean): Promise<Result<unknown, AppError>> {
@@ -112,6 +136,26 @@ export class AcpClient {
     return this.engine.connect()
   }
 
+  requestAgent(method: string, params?: unknown): Promise<Result<unknown, AppError>> {
+    return this.engine.requestAgent(method, params)
+  }
+
+  listSessions(options?: AcpListSessionsOptions): Promise<Result<AcpSessionPage, AppError>> {
+    return this.engine.listSessions(options)
+  }
+
+  closeSession(sessionId: string): Promise<Result<void, AppError>> {
+    return this.engine.closeSession(sessionId)
+  }
+
+  deleteSession(sessionId: string): Promise<Result<void, AppError>> {
+    return this.engine.deleteSession(sessionId)
+  }
+
+  subscribeSession(sessionId: string, listener: AcpSessionEventListener): () => void {
+    return this.engine.subscribeSession(sessionId, listener)
+  }
+
   getCachedQuota(sessionId?: string): AcpAgentQuota | undefined {
     return this.engine.getCachedQuota(sessionId)
   }
@@ -141,6 +185,7 @@ export class AcpClient {
         opened.value.restoreMethod,
         opened.value.configOptions,
         opened.value.resourceReport,
+        opened.value.openReport,
       ),
     }
   }

@@ -10,6 +10,7 @@
 
 | 文档 | 链接 | 内容说明 |
 | :--- | :--- | :--- |
+| **项目架构** | [Architecture](./docs/architecture.md) | 分层架构图、SDK 与 Sidecar 调用链，以及源码阅读入口 |
 | **快速入门** | [Getting Started](./docs/getting-started.md) | 在 CLI 工具、Web/后端服务、Electron 主进程中接入的标准范式 |
 | **API 参考** | [API Reference](./docs/api-reference.md) | `AcpClient` 构造参数、方法、事件回调接口与会话控制详述 |
 | **新增 Agent 适配** | [Adding an Agent](./docs/adding-an-agent.md) | 插件式适配器开发指南（如何为新 Agent 编写凭证探测与 CLI 接线） |

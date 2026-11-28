@@ -475,3 +475,27 @@ it('carries _meta.toolsMode on session/load', async () => {
   expect(calls[0].rpc).toBe('session/load');
   expect(calls[0].params._meta).toEqual({toolsMode:'ptc'});
 });
+
+it('requires the original session in restore-only mode and never sends session/new', async () => {
+  const methods: string[] = []
+  await expect(restoreOrCreateAcpSession({
+    cwd: '/work',
+    resumeSessionId: 'original',
+    resumeSupported: true,
+    loadSupported: true,
+    restorePolicy: 'restore-only',
+    request: async method => {
+      methods.push(method)
+      if (method === 'session/resume') return { sessionId: 'different' }
+      throw new Error('Session is missing')
+    },
+    log: () => undefined,
+  })).rejects.toMatchObject({
+    requestedSessionId: 'original',
+    restoreAttempts: [
+      { method: 'resume', ok: false, tries: 1 },
+      { method: 'load', ok: false, tries: 1 },
+    ],
+  })
+  expect(methods).toEqual(['session/resume', 'session/load'])
+})

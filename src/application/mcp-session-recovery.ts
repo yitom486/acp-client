@@ -58,6 +58,11 @@ export class AcpMcpSessionRecovery {
     if (sessionId === undefined || this.active?.sessionId === sessionId) this.active?.controller.abort()
   }
 
+  unregister(sessionId: string): void {
+    this.cancel(sessionId)
+    this.sessions.delete(sessionId)
+  }
+
   reset(): void {
     ++this.generation
     this.cancel()

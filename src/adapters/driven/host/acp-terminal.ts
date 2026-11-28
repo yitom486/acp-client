@@ -189,8 +189,12 @@ export class AcpTerminalManager {
   }
 
   releaseAll(): void {
-    for (const id of [...this.terminals.keys()]) {
-      this.release(id)
+    for (const id of this.terminals.keys()) this.release(id)
+  }
+
+  releaseSession(sessionId: string): void {
+    for (const record of this.terminals.values()) {
+      if (record.sessionId === sessionId) this.release(record.id)
     }
   }
 

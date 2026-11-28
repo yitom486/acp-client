@@ -9,15 +9,24 @@ import { fileURLToPath } from 'node:url'
 
 const workspaceRoot = await mkdtemp(join(tmpdir(), 'acp-permissions-smoke-'))
 const fixture = join(workspaceRoot, 'agent.cjs')
+const readOnlyFile = join(workspaceRoot, 'read-only.txt')
+await writeFile(readOnlyFile, 'fixture content')
 await writeFile(fixture, String.raw`
   const { createInterface } = require('node:readline');
   const name = process.argv[2];
   const send = (fields) => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...fields }) + '\n');
   const pending = new Map();
+  const hostRequests = new Map();
   let receivedCancel = false;
+  let sessionPresent = false;
+  let rejectNextDelete = true;
   createInterface({ input: process.stdin }).on('line', (line) => {
-    const { id, method, params, result } = JSON.parse(line);
-    if (!method && pending.has(id)) {
+    const { id, method, params, result, error } = JSON.parse(line);
+    if (!method && hostRequests.has(id)) {
+      const receive = hostRequests.get(id);
+      hostRequests.delete(id);
+      receive({ result, error });
+    } else if (!method && pending.has(id)) {
       const promptId = pending.get(id);
       pending.delete(id);
       send({ id: promptId, result: {
@@ -26,13 +35,52 @@ await writeFile(fixture, String.raw`
       } });
     } else if (method === 'initialize') {
       send({ id, result: { protocolVersion: 1, authMethods: [],
-        agentInfo: { name, version: '1' }, agentCapabilities: { sessionCapabilities: { close: {} } },
+        agentInfo: { name, version: '1' },
+        agentCapabilities: { sessionCapabilities: name === 'limited' ? {} : { close: {}, list: {}, delete: {}, resume: {} } },
+        _meta: { clientCapabilities: params.clientCapabilities },
       } });
     } else if (method === 'session/new') {
+      sessionPresent = true;
       send({ id, result: { sessionId: 'fixture-session' } });
+    } else if (method === 'session/resume') {
+      if (sessionPresent && params.sessionId === 'fixture-session') send({ id, result: {} });
+      else send({ id, error: { code: -32602, message: 'Unknown session' } });
+    } else if (method === 'session/list') {
+      send({ id, result: {
+        sessions: sessionPresent && !params.cursor ? [{ sessionId: 'fixture-session', cwd: process.cwd() }] : [],
+        nextCursor: params.cursor ? null : 'page-2',
+      } });
+    } else if (method === 'session/delete') {
+      if (rejectNextDelete) {
+        rejectNextDelete = false;
+        send({ id, error: { code: -32000, message: 'Delete rejected' } });
+      } else {
+        sessionPresent = false;
+        send({ id, result: {} });
+      }
     } else if (method === 'session/close') {
       setTimeout(() => send({ id, result: {} }), 75);
+    } else if (method === 'fixture/terminal') {
+      const requestId = 'terminal-' + id;
+      hostRequests.set(requestId, response => send({ id, result: response }));
+      const payload = params.terminalId ? { terminalId: params.terminalId } : { command: process.execPath, args: ['-e', '0'] };
+      send({ id: requestId, method: params.terminalId ? 'terminal/output' : 'terminal/create',
+        params: { ...payload, sessionId: 'fixture-session' } });
+    } else if (method === 'fixture/host_capabilities') {
+      const requests = [
+        ['fs/read_text_file', { path: params.path }],
+        ['fs/write_text_file', { path: params.path, content: 'should be denied' }],
+        ['terminal/create', { command: process.execPath, args: ['-e', '0'] }],
+      ];
+      Promise.all(requests.map(([method, payload], index) => new Promise(resolve => {
+        const requestId = 'host-' + id + '-' + index;
+        hostRequests.set(requestId, resolve);
+        send({ id: requestId, method, params: { ...payload, sessionId: 'fixture-session' } });
+      }))).then(responses => send({ id, result: responses }));
     } else if (method === 'session/prompt') {
+      send({ method: 'session/update', params: { sessionId: params.sessionId, update: {
+        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'fixture delta' },
+      } } });
       receivedCancel = false;
       const permissionId = 'permission-' + id;
       pending.set(permissionId, id);
@@ -92,6 +140,7 @@ const rpc = (method, params) => reply(send(method, params))
 const connectOptions = (name) => ({
   runtime: 'antigravity-cli', workspaceRoot, dataDir: workspaceRoot,
   customCommand: process.execPath, customArgs: [fixture, name],
+  hostCapabilities: { readTextFile: true, writeTextFile: false, terminal: false },
 })
 const permission = async () => (await receive((message) => message.method === 'permission/request')).params
 const choose = (requestId, optionId) => rpc('permission/respond', {
@@ -101,7 +150,38 @@ const choose = (requestId, optionId) => rpc('permission/respond', {
 try {
   const connected = await rpc('client/connect', connectOptions('fixture'))
   assert.equal(connected.result.initResponse.agentInfo.name, 'fixture')
-  const { sessionId } = (await rpc('session/open', {})).result
+  const advertised = connected.result.initResponse._meta.clientCapabilities
+  assert.deepEqual(advertised.fs, { readTextFile: true, writeTextFile: false })
+  assert.equal(advertised.terminal, false)
+
+  const strict = await rpc('session/open', { resumeSessionId: 'fixture-session', restorePolicy: 'restore-only' })
+  assert.equal(strict.error.data.code, 'ACP_SESSION_RESTORE_FAILED')
+  assert.equal(strict.error.data.nextAction, 'open_new_session')
+  assert.deepEqual(strict.error.data.restoreAttempts.map(({ method, ok }) => ({ method, ok })), [{ method: 'resume', ok: false }])
+  assert.deepEqual((await rpc('session/list', {})).result.sessions, [])
+
+  const { sessionId, openReport } = (await rpc('session/open', {
+    resumeSessionId: 'fixture-session', mcpServers: [{ name: 'fixture-mcp', command: 'fixture', args: [], env: [] }],
+  })).result
+  assert.equal(openReport.restoreMethod, 'new')
+  assert.equal(openReport.sessionRestored, false)
+  assert.equal(openReport.mcpStatus, 'accepted')
+
+  const listed = (await rpc('session/list', { cwd: workspaceRoot })).result
+  assert.equal(listed.sessions[0].sessionId, sessionId)
+  assert.equal(listed.nextCursor, 'page-2')
+  assert.equal(listed.cursor, listed.nextCursor)
+  assert.equal(listed.verified, true)
+  assert.deepEqual((await rpc('session/list', { cursor: listed.nextCursor })).result.sessions, [])
+
+  const probe = await rpc('agent/request', { method: 'fixture/host_capabilities', params: { path: readOnlyFile } })
+  assert.equal(probe.result.result[0].result.content, 'fixture content')
+  assert.equal(probe.result.result[1].error.code, -32601)
+  assert.equal(probe.result.result[2].error.code, -32601)
+  const deniedDelete = await rpc('session/delete', { sessionId })
+  assert.equal(deniedDelete.error.data.stage, 'delete_session')
+  assert.equal((await rpc('session/list', {})).result.sessions[0].sessionId, sessionId)
+
   const startPrompt = () => send('session/prompt', { sessionId, promptText: 'Run the fixture tool' })
 
   for (const optionId of ['deny', 'allow']) {
@@ -113,6 +193,9 @@ try {
     assert.equal((await choose(request.requestId, optionId)).result.success, true)
     assert.deepEqual((await reply(promptId)).result.result._meta.permission, { outcome: 'selected', optionId })
   }
+  const nextEvent = (type) => receive(message => message.method === 'session/event' && message.params.type === type)
+  assert.equal((await nextEvent('message_delta')).params.text, 'fixture delta')
+  assert.equal((await nextEvent('prompt_finished')).params.stopReason, 'end_turn')
 
   const promptId = startPrompt()
   const request = await permission()
@@ -123,12 +206,16 @@ try {
   const cancelled = (await reply(promptId)).result.result
   assert.equal(cancelled.stopReason, 'cancelled')
   assert.equal(cancelled._meta.receivedCancel, true)
+  assert.equal((await receive(message => message.method === 'session/event' &&
+    message.params.type === 'prompt_finished' && message.params.stopReason === 'cancelled')).params.sessionId, sessionId)
   assert.equal((await choose(request.requestId, 'allow')).error.code, -32007)
 
   const pendingPrompt = startPrompt()
   const pending = await permission()
   const earlier = send('client/connect', connectOptions('earlier'))
-  const later = send('client/connect', connectOptions('later'))
+  const laterOptions = connectOptions('later')
+  laterOptions.hostCapabilities.terminal = true
+  const later = send('client/connect', laterOptions)
   const replaced = await receive((message) => message.method === 'permission/cancelled')
   assert.equal(replaced.params.requestId, pending.requestId)
   assert.equal(replaced.params.reason, 'connection_closed')
@@ -137,7 +224,27 @@ try {
   assert.equal((await reply(later)).result.initResponse.agentInfo.name, 'later')
   assert.equal((await choose(pending.requestId, 'allow')).error.code, -32007)
 
-  console.log('SMOKE OK: sidecar permission choices, cancellation, and connection switching')
+  const laterSession = (await rpc('session/open', {})).result.sessionId
+  const terminal = (await rpc('agent/request', { method: 'fixture/terminal' })).result.result.result
+  assert.equal(typeof terminal.terminalId, 'string')
+  assert.equal((await rpc('session/close', { sessionId: laterSession })).result.success, true)
+  const output = await rpc('agent/request', { method: 'fixture/terminal', params: { terminalId: terminal.terminalId } })
+  assert.equal(output.result.result.error.code, -32000)
+  assert.equal((await rpc('session/prompt', { sessionId: laterSession, promptText: 'closed' })).error.code, -32004)
+  const restored = (await rpc('session/open', { resumeSessionId: laterSession, restorePolicy: 'restore-only' })).result
+  assert.equal(restored.openReport.sessionRestored, true)
+  assert.equal(restored.openReport.restoreMethod, 'resume')
+  assert.equal((await rpc('session/delete', { sessionId: laterSession })).error.data.stage, 'delete_session')
+  assert.equal((await rpc('session/delete', { sessionId: laterSession })).result.success, true)
+  assert.deepEqual((await rpc('session/list', {})).result.sessions, [])
+  assert.equal((await rpc('session/prompt', { sessionId: laterSession, promptText: 'deleted' })).error.code, -32004)
+
+  await rpc('client/connect', connectOptions('limited'))
+  for (const method of ['session/list', 'session/close', 'session/delete']) {
+    assert.equal((await rpc(method, { sessionId })).error.data.code, 'ACP_UNSUPPORTED')
+  }
+
+  console.log('SMOKE OK: sidecar sessions, recovery, events, host capabilities and approvals')
 } finally {
   sidecar.stdin.end()
   const deadline = setTimeout(() => sidecar.kill(), 3000)

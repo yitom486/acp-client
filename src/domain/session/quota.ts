@@ -193,6 +193,10 @@ export class QuotaCache {
     return undefined
   }
 
+  delete(sessionId: string): void {
+    this.bySession.delete(sessionId)
+  }
+
   clear(): void {
     this.bySession.clear()
     this.byRuntime.clear()

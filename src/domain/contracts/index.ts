@@ -1,3 +1,5 @@
+import type { AcpSessionRestoreAttempt } from './session'
+
 /**
  * @yitom/acp-client pure domain contracts & value types.
  *
@@ -13,6 +15,8 @@ export type AppErrorCode =
   | 'ACP_PROTOCOL_ERROR'
   | 'ACP_NOT_CONNECTED'
   | 'ACP_TIMEOUT'
+  | 'ACP_UNSUPPORTED'
+  | 'ACP_SESSION_RESTORE_FAILED'
   | 'BUN_NOT_INSTALLED'
   | 'INVALID_ARGUMENT'
   | 'INVALID_STATE'
@@ -24,7 +28,20 @@ export type AppErrorCode =
 export interface AppError {
   code: AppErrorCode
   message: string
+  stage?: AcpErrorStage
+  nextAction?: AcpErrorNextAction
+  rpcCode?: number
+  requestedSessionId?: string
+  restoreAttempts?: AcpSessionRestoreAttempt[]
 }
+
+export type AcpErrorStage =
+  | 'connect' | 'spawn' | 'initialize' | 'authenticate' | 'open_session' | 'mcp_recovery'
+  | 'prompt' | 'cancel' | 'configure' | 'list_sessions' | 'close_session' | 'delete_session' | 'agent_request'
+
+export type AcpErrorNextAction =
+  | 'connect' | 'authenticate' | 'check_runtime' | 'check_mcp' | 'check_session'
+  | 'open_new_session' | 'change_input' | 'wait' | 'none'
 
 export type Result<T, E = AppError> =
   | { ok: true; value: T }
@@ -70,15 +87,6 @@ export interface AcpAuthMethod {
   name?: string
   description?: string
   type?: string
-}
-
-export type AcpSessionRestoreMethod = 'resume' | 'load' | 'new'
-
-export interface AcpSessionRestoreAttempt {
-  method: 'resume' | 'load'
-  ok: boolean
-  tries: number
-  error?: string
 }
 
 export interface AcpPromptCapabilities {
@@ -166,3 +174,4 @@ export const DEFAULT_ACP_RUNTIME_ID = 'codex-acp'
 
 export * from './quota'
 export * from './resources'
+export * from './session'

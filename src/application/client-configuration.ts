@@ -15,10 +15,22 @@ export function resolveClientConfiguration(options: AcpClientEngineOptions, port
   )) {
     throw new TypeError('hostCapabilities must contain boolean readTextFile, writeTextFile and terminal values')
   }
+  const elicitationCap = hostCapabilities?.elicitation
+  if (elicitationCap !== undefined && (
+    !elicitationCap || typeof elicitationCap !== 'object' || Array.isArray(elicitationCap) ||
+    [elicitationCap.form, elicitationCap.url].some(value => value !== undefined && typeof value !== 'boolean')
+  )) {
+    throw new TypeError('hostCapabilities.elicitation must contain boolean form and url values')
+  }
+  const hasElicitationCallback = typeof options.callbacks?.onElicitationRequest === 'function'
   const resolvedHostCapabilities = {
     readTextFile: hostCapabilities?.readTextFile ?? true,
     writeTextFile: hostCapabilities?.writeTextFile ?? true,
     terminal: hostCapabilities?.terminal ?? true,
+    elicitation: {
+      form: elicitationCap?.form ?? hasElicitationCallback,
+      url: elicitationCap?.url ?? false,
+    },
   }
   const clientInfo = {
     name: options.clientInfo?.name ?? 'acp-client',

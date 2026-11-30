@@ -8,8 +8,8 @@ import type { AcpClientEnginePorts } from './client-types'
 import { clientError, rpcFailure } from './client-error'
 
 type ConnectionSessions = Pick<ClientSessions,
-  'hasActivePrompts' | 'resetRecovery' | 'onPermission' | 'onUpdate' | 'touchSessionActivity' |
-  'pauseSessionActivity' | 'beginTeardown' | 'getSessionsToClose' | 'clear'>
+  'hasActivePrompts' | 'resetRecovery' | 'onPermission' | 'onElicitation' | 'onElicitationComplete' | 'onUpdate' |
+  'touchSessionActivity' | 'pauseSessionActivity' | 'beginTeardown' | 'getSessionsToClose' | 'clear'>
 
 export class ClientConnection {
   private status: AcpConnectionStatus = 'disconnected'
@@ -79,6 +79,11 @@ export class ClientConnection {
     } finally {
       if (this.authenticatingEndpoint === endpoint) this.authenticatingEndpoint = undefined
     }
+  }
+
+  async logout(): Promise<Result<void, AppError>> {
+    const result = await this.request('logout', 'logout', {})
+    return result.ok ? ok(undefined) : result
   }
 
   async connect(): Promise<
@@ -202,6 +207,10 @@ export class ClientConnection {
         handlers: {
           getWorkspaceRoot: () => this.config.workspaceRoot,
           onPermission: (payload) => this.sessions.onPermission(payload),
+          onElicitation: (payload) => this.sessions.onElicitation(payload),
+          onElicitationComplete: (params) => {
+            if (connectGen === this.connectionGen) this.sessions.onElicitationComplete(params)
+          },
           onSessionUpdate: (params) => {
             if (connectGen === this.connectionGen) this.sessions.onUpdate(params)
           },
@@ -214,6 +223,14 @@ export class ClientConnection {
 
       // 7. ACP initialize handshake
       stage = 'initialize'
+      const elicitationCap = this.config.hostCapabilities.elicitation
+      const elicitation =
+        elicitationCap.form || elicitationCap.url
+          ? {
+              ...(elicitationCap.form ? { form: {} } : {}),
+              ...(elicitationCap.url ? { url: {} } : {}),
+            }
+          : undefined
       const initResp = await this.connection.endpoint.request<AgentInitializeResponse>(
         'initialize',
         {
@@ -225,6 +242,7 @@ export class ClientConnection {
             session: {
               configOptions: { boolean: {} },
             },
+            ...(elicitation ? { elicitation } : {}),
           },
         },
         { timeoutMs: this.config.requestTimeoutMs },

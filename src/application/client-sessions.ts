@@ -1,5 +1,10 @@
-import { err, ok, type AcpAgentQuota, type AcpErrorStage, type AcpListSessionsOptions, type AcpSessionPage, type AppError, type Result } from '../domain/contracts'
+import {
+  err, ok,
+  type AcpAgentQuota, type AcpElicitationCompleteNotification, type AcpErrorStage,
+  type AcpListSessionsOptions, type AcpPromptContentBlock, type AcpSessionPage, type AppError, type Result,
+} from '../domain/contracts'
 import { AvailableCommandsCache, type AcpAvailableCommand } from '../domain/session/available-commands'
+import { buildPromptContentBlocks } from '../domain/session/prompt-blocks'
 import { QuotaCache } from '../domain/session/quota'
 import { hasSessionCapability, parseLoadSessionSupported, parseResumeSessionSupported } from '../domain/session/session-capabilities'
 import { readPromptStopReason, type AcpSessionEventListener } from '../domain/session/session-events'
@@ -10,6 +15,7 @@ import type { ClientResources, ResourceSession } from './client-resources'
 import { ClientSessionEvents } from './client-session-events'
 import type { AcpCreateSessionOptions, AcpPromptOptions, AcpSessionOpened } from './client-types'
 import { clientError, rpcFailure } from './client-error'
+import { ElicitationCoordinator } from './elicitation-coordinator'
 import { AcpMcpRecoveryCancelledError, AcpMcpSessionRecovery } from './mcp-session-recovery'
 import { PermissionCoordinator } from './permission-coordinator'
 import { AcpSessionRestoreError, restoreOrCreateAcpSession } from './session-open'
@@ -18,6 +24,7 @@ const ACP_METHODS = {
   sessionPrompt: 'session/prompt',
   sessionCancel: 'session/cancel',
   sessionSetConfigOption: 'session/set_config_option',
+  sessionSetMode: 'session/set_mode',
 } as const
 
 type SessionConnection = Pick<ClientConnection,
@@ -29,6 +36,7 @@ export class ClientSessions {
   private readonly commandsCache = new AvailableCommandsCache()
   private readonly quotaCache = new QuotaCache()
   private readonly permissions = new PermissionCoordinator()
+  private readonly elicitations = new ElicitationCoordinator()
   private readonly mcpRecovery: AcpMcpSessionRecovery
   private readonly inflightTrackers = new Map<string, SdkRequestActivityController>()
   private readonly sessionLedger = new Map<string, ResourceSession>()
@@ -87,6 +95,18 @@ export class ClientSessions {
 
   onPermission(payload: Parameters<AgentTransportHandlers['onPermission']>[0]) {
     return this.permissions.handleRequest(this.config.callbacks.onPermissionRequest, payload)
+  }
+
+  onElicitation(payload: Parameters<NonNullable<AgentTransportHandlers['onElicitation']>>[0]) {
+    return this.elicitations.handleRequest(this.config.callbacks.onElicitationRequest, payload)
+  }
+
+  onElicitationComplete(params: AcpElicitationCompleteNotification): void {
+    try {
+      this.config.callbacks.onElicitationComplete?.(params)
+    } catch (error) {
+      this.config.log('warn', 'Elicitation complete listener failed', error)
+    }
   }
 
   onUpdate(params: Record<string, unknown>): void {
@@ -314,6 +334,7 @@ export class ClientSessions {
       this.events.delete(sessionId)
       this.mcpRecovery.unregister(sessionId)
       this.permissions.cancel('session_cancelled', sessionId)
+      this.elicitations.cancel('session_cancelled', sessionId)
       try {
         this.connection.releaseSession(sessionId)
       } catch (error) {
@@ -338,8 +359,15 @@ export class ClientSessions {
     if (unavailable) return err(unavailable)
     if (this.inflightTrackers.has(sessionId)) return err(clientError('prompt', 'INVALID_STATE', 'Session already has an in-flight prompt'))
 
+    let promptBlocks: AcpPromptContentBlock[]
+    try {
+      promptBlocks = buildPromptContentBlocks(promptText, options)
+    } catch (error) {
+      return err(clientError('prompt', 'INVALID_ARGUMENT', error instanceof Error ? error.message : String(error)))
+    }
+
     const generation = this.connection.generation
-    const result = await this.runPrompt(endpoint, generation, sessionId, promptText, options)
+    const result = await this.runPrompt(endpoint, generation, sessionId, promptBlocks, options)
     if (generation === this.connection.generation) {
       this.events.emit(result.ok
         ? { type: 'prompt_finished', sessionId, raw: result.value, stopReason: readPromptStopReason(result.value) }
@@ -352,7 +380,7 @@ export class ClientSessions {
     endpoint: AgentRpcEndpoint,
     generation: number,
     sessionId: string,
-    promptText: string,
+    promptBlocks: AcpPromptContentBlock[],
     options?: AcpPromptOptions,
   ): Promise<Result<unknown, AppError>> {
     const tracker = endpoint.createActivityController()
@@ -366,14 +394,8 @@ export class ClientSessions {
       }
       stage = 'prompt'
 
-      const prompt: Array<Record<string, unknown>> = [{ type: 'text', text: promptText }]
-      for (const image of options?.images ?? []) {
-        if (!image?.data || !image?.mimeType) continue
-        prompt.push({ type: 'image', mimeType: image.mimeType, data: image.data })
-      }
-
       const compat = this.resources.buildCompatPrepend(sessionId, generation, this.sessionLedger.get(sessionId))
-      const blocks = compat ? [{ type: 'text', text: compat }, ...prompt] : prompt
+      const blocks = compat ? [{ type: 'text' as const, text: compat }, ...promptBlocks] : promptBlocks
 
       const hasIdleOption = options?.idleTimeoutMs !== undefined
       const hasTimeoutOption = options?.timeoutMs !== undefined
@@ -397,6 +419,7 @@ export class ClientSessions {
       }
       if (e instanceof SdkRequestTimeoutError && stage === 'prompt') {
         this.permissions.cancel('session_cancelled', sessionId)
+        this.elicitations.cancel('session_cancelled', sessionId)
         void endpoint.notify(ACP_METHODS.sessionCancel, { sessionId }).catch(() => undefined)
       }
       return err(rpcFailure(stage, e))
@@ -422,6 +445,7 @@ export class ClientSessions {
     try {
       const notifying = endpoint.notify(ACP_METHODS.sessionCancel, { sessionId })
       this.permissions.cancel('session_cancelled', sessionId)
+      this.elicitations.cancel('session_cancelled', sessionId)
       await notifying
       if (generation === this.connection.generation) return ok(undefined)
     } catch (error) {
@@ -440,10 +464,23 @@ export class ClientSessions {
     return this.connection.request('configure', ACP_METHODS.sessionSetConfigOption, { sessionId, configId, value })
   }
 
+  async setSessionMode(
+    sessionId: string,
+    modeId: string,
+  ): Promise<Result<unknown, AppError>> {
+    if (typeof sessionId !== 'string' || !sessionId.trim() || typeof modeId !== 'string' || !modeId.trim()) {
+      return err(clientError('set_mode', 'INVALID_ARGUMENT', 'Session ID and mode ID are required'))
+    }
+    const unavailable = this.sessionOperationError('set_mode', sessionId)
+    if (unavailable) return err(unavailable)
+    return this.connection.request('set_mode', ACP_METHODS.sessionSetMode, { sessionId, modeId })
+  }
+
   beginTeardown(): void {
     this.mcpRecovery.reset()
     this.inflightTrackers.clear()
     this.permissions.cancel('connection_closed')
+    this.elicitations.cancel('connection_closed')
   }
 
   getSessionsToClose(): string[] {

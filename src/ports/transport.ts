@@ -1,4 +1,10 @@
-import type { AcpAuthMethod, AcpHostCapabilities, AcpPermissionOutcome } from '../domain/contracts'
+import type {
+  AcpAuthMethod,
+  AcpElicitationCompleteNotification,
+  AcpElicitationResponse,
+  AcpHostCapabilities,
+  AcpPermissionOutcome,
+} from '../domain/contracts'
 import type { ManagedAgentProcess } from './process-launcher'
 
 /** Default control-plane RPC timeout: 120s */
@@ -75,6 +81,15 @@ export interface AgentTransportHandlers {
     params: Record<string, unknown>
     signal: AbortSignal
   }) => Promise<AcpPermissionOutcome>
+  onElicitation?: (payload: {
+    sessionId?: string
+    requestId?: string | number
+    mode: string
+    message: string
+    params: Record<string, unknown>
+    signal: AbortSignal
+  }) => Promise<AcpElicitationResponse>
+  onElicitationComplete?: (params: AcpElicitationCompleteNotification) => void
   onSessionUpdate: (params: Record<string, unknown>) => void
   onActivity?: (sessionId?: string) => void
   onPauseActivity?: (sessionId?: string) => () => void

@@ -101,9 +101,13 @@ fn start_acp_sidecar(app_handle: tauri::AppHandle) {
 
 | Sidecar 方法 | 参数与结果 |
 | --- | --- |
+| `client/logout` | 对当前连接调用 ACP `logout`，成功后返回 `{ "success": true }`。 |
 | `session/open` | 接收 `resumeSessionId`、`restorePolicy`、`mcpServers` 和 `codeMode`。响应含 `openReport`，可据此区分原会话恢复和创建新会话。 |
+| `session/prompt` | 接收 `sessionId`、`promptText`、可选 `images` 与完整 ACP v1 `blocks`（`text`/`image`/`audio`/`resource_link`/`resource`）以及超时参数。 |
+| `session/set_mode` | 接收 `sessionId` 和 `modeId`，调用 ACP `session/set_mode`。 |
 | `session/list` | 接收可选的 `cwd` 和 `cursor`，返回 `sessions`、`nextCursor`、兼容字段 `cursor` 和 `verified`。 |
 | `session/close`、`session/delete` | 接收 `sessionId`，收到 Agent 成功响应后返回 `{ "success": true }`。 |
+| `elicitation/respond` | 响应 Sidecar 推送的 `elicitation/request` 通知，参数 `{ requestId, response }`（`action`: `accept` / `decline` / `cancel`）。异步完成时 Sidecar 会推送 `elicitation/complete` 通知，取消/超时时推送 `elicitation/cancelled`。 |
 | `agent/request` | 接收 `{ method, params }` 并返回 `{ result }`，用于 Agent 扩展等原始 RPC。 |
 
 Sidecar 继续发送原始 `session/update`，并额外通过 `session/event` 发送与 SDK 相同的类型化会话事件。SDK 返回的错误放在 JSON-RPC `error.data`，可读取 `code`、`stage`、`nextAction` 和适用的恢复细节。`client/connect` 支持传入 `hostCapabilities` 和 `resources`。具体字段见 [API 参考](api-reference.md#会话管理与事件)。

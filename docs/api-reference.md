@@ -73,6 +73,10 @@ ACP 没有“工具呈现方式”的标准字段。支持的 Agent 在 `initial
 
 Antigravity CLI 使用运行时 `antigravity-cli`。终端登录可执行 `agy acp --login`，随后重新连接以使用 CLI 保存的凭据。
 
+#### `logout(): Promise<Result<void, AppError>>`
+
+对当前连接调用 ACP `logout`。Agent 未实现该方法时返回 `ACP_UNSUPPORTED`（`rpcCode: -32601`）。Sidecar 对应 `client/logout`。
+
 #### `disconnect(reason?: string): Promise<void>`
 断开当前连接，释放 Stdio 管道并安全杀死后台进程（清理进程树，避免孤儿进程）。
 
@@ -93,10 +97,15 @@ Antigravity CLI 使用运行时 `antigravity-cli`。终端登录可执行 `agy a
 ### 方法
 
 #### `prompt(text: string, options?: AcpPromptOptions): Promise<Result<unknown, AppError>>`
-向当前会话发送提示词或用户输入。默认启用基于活动的静默超时（`idleTimeoutMs` 默认 `300_000`，持续收到 `session/update`、FS 读写、终端输出会自动重置，等待用户审批期间暂停；仅超静默上限返回 `ACP_TIMEOUT`）。若显式传入旧参数 `timeoutMs`（且未传 `idleTimeoutMs`），仍按硬性总时长上限兼容执行。
+向当前会话发送提示词或用户输入。默认启用基于活动的静默超时（`idleTimeoutMs` 默认 `300_000`，持续收到 `session/update`、FS 读写、终端输出会自动重置，等待用户审批或表单提问期间暂停；仅超静默上限返回 `ACP_TIMEOUT`）。若显式传入旧参数 `timeoutMs`（且未传 `idleTimeoutMs`），仍按硬性总时长上限兼容执行。
+- `options.images?: Array<{ mimeType: string; data: string }>`：向后兼容的图片快捷入口。
+- `options.blocks?: AcpPromptContentBlock[]`：完整 ACP v1 `ContentBlock` 数组，支持 `text`、`image`、`audio`、`resource_link` 与 `resource`（内嵌文本或 base64 二进制）。当 `text` 为空字符串且提供了 `blocks` 或 `images` 时，不会额外插入空文本块。
 
 #### `setConfigOption(configId: string, value: string | boolean): Promise<Result<unknown, AppError>>`
 动态修改会话配置项（如切换底层模型 `model`、模式 `mode` 等）。
+
+#### `setMode(modeId: string): Promise<Result<unknown, AppError>>`
+调用 ACP `session/set_mode` 切换会话模式（与 `client.setSessionMode(sessionId, modeId)` 等价）。Sidecar 对应 `session/set_mode`。
 
 ---
 
@@ -114,6 +123,19 @@ export interface AcpClientCallbacks {
     signal: AbortSignal
   }) => Promise<{ outcome: 'selected'; optionId: string } | { outcome: 'cancelled' }>
   // 展示 params.options，返回用户选择的 optionId。signal 中止时关闭审批界面。
+
+  /** 交互式表单 / URL 提问回调（ACP `elicitation/create`） */
+  onElicitationRequest?: (payload: {
+    sessionId?: string
+    requestId?: string | number
+    mode: string
+    message: string
+    params: Record<string, unknown>
+    signal: AbortSignal
+  }) => Promise<AcpElicitationResponse>
+
+  /** 异步 URL 提问完成通知（ACP `elicitation/complete`） */
+  onElicitationComplete?: (params: { elicitationId: string; _meta?: Record<string, unknown> | null }) => void
 
   /** 会话状态与内容流式更新 */
   onSessionUpdate?: (params: Record<string, unknown>) => void
@@ -286,18 +308,23 @@ if (!opened.ok) {
 
 通知保留 `raw` 原始数据，现有 `onSessionUpdate` 回调也可继续使用。断开连接时，在途 prompt 的结果可以返回 `CANCELLED`。错误保留 `code` 和 `message`，支持按 `stage` 和 `nextAction` 决定处理方式，Agent 返回数字错误码时可读取 `rpcCode`。`client.requestAgent(method, params)` 提供原始 RPC 转发。涉及会话状态的操作应使用对应的会话方法，让 SDK 同步维护本地状态。
 
-### 宿主提供的文件和终端能力
+### 宿主提供的文件、终端与交互提问能力
 
-在 `AcpClient` 构造参数中设置 `hostCapabilities`，例如对当前工作区只开放文本读取：
+在 `AcpClient` 构造参数中设置 `hostCapabilities`，例如对当前工作区只开放文本读取，并同时开启表单与 URL 交互提问：
 
 ```ts
 const client = new AcpClient({
   workspaceRoot,
-  hostCapabilities: { readTextFile: true, writeTextFile: false, terminal: false },
+  hostCapabilities: {
+    readTextFile: true,
+    writeTextFile: false,
+    terminal: false,
+    elicitation: { form: true, url: true },
+  },
 })
 ```
 
-每项省略时默认为 `true`。SDK 在 ACP 握手时声明配置，并拒绝 Agent 发来的已禁用宿主回调。这些开关适用于通过 ACP 向宿主发起的操作。Agent 子进程自身的文件访问和命令执行由其运行时权限与操作系统约束。
+`readTextFile`、`writeTextFile`、`terminal` 省略时默认为 `true`。`elicitation.form` 在注册了 `callbacks.onElicitationRequest` 时默认启用（否则为 `false`）；`elicitation.url` 默认为 `false`，需显式开启。SDK 在 ACP 握手时声明配置，并拒绝 Agent 发来的已禁用宿主回调（返回 JSON-RPC `-32601`）。这些开关适用于通过 ACP 向宿主发起的操作。Agent 子进程自身的文件访问和命令执行由其运行时权限与操作系统约束。
 
 ## MCP 长会话恢复
 

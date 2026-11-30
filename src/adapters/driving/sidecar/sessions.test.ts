@@ -35,6 +35,7 @@ function makeHandle(
     },
     prompt: vi.fn(async () => ok({ stopReason: 'end_turn' })),
     setConfigOption: vi.fn(async (configId, value) => ok(onSetConfig ? onSetConfig(configId, value) : {})),
+    setMode: vi.fn(async (modeId) => ok({ modeId })),
   } as unknown as AcpSessionHandle
 }
 
@@ -95,6 +96,13 @@ describe('SidecarSessions status and config option caching', () => {
       sessionId: 's-2',
       modelOptions: { current_model_id: 'model-b' },
     })
+
+    // session/set_mode and extended prompt blocks forward cleanly to the session handle
+    await sessions.handle(31, 'session/set_mode', { sessionId: 's-2', modeId: 'plan' }, fakeConnection)
+    expect(h2.setMode).toHaveBeenCalledWith('plan')
+    const blocks = [{ type: 'resource_link', uri: 'file:///a.md', name: 'a.md' }]
+    await sessions.handle(32, 'session/prompt', { sessionId: 's-2', promptText: 'check', blocks }, fakeConnection)
+    expect(h2.prompt).toHaveBeenCalledWith('check', expect.objectContaining({ blocks }))
 
     // Agent-pushed config_option_update also refreshes cached modelOptions
     sessions.observeSessionUpdate({

@@ -65,6 +65,10 @@ export class AcpClientEngine {
     return this.connection.authenticate(methodId)
   }
 
+  logout(): Promise<Result<void, AppError>> {
+    return this.connection.logout()
+  }
+
   connect(): Promise<Result<{ status: AcpConnectionStatus; init: AgentInitializeResponse }, AppError>> {
     return this.connection.connect()
   }
@@ -125,6 +129,10 @@ export class AcpClientEngine {
     value: string | boolean,
   ): Promise<Result<unknown, AppError>> {
     return this.sessions.setSessionConfigOption(sessionId, configId, value)
+  }
+
+  setSessionMode(sessionId: string, modeId: string): Promise<Result<unknown, AppError>> {
+    return this.sessions.setSessionMode(sessionId, modeId)
   }
 
   disconnect(reason?: string): Promise<void> {

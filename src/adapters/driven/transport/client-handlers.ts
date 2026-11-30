@@ -1,9 +1,10 @@
 import { methods, RequestError, type ClientApp } from '@agentclientprotocol/sdk'
-import type { AcpPermissionOutcome } from '../../../domain/contracts'
+import type { AcpElicitationResponse, AcpPermissionOutcome } from '../../../domain/contracts'
+import { isAcpElicitationResponse } from '../../../domain/session/elicitation'
 import { isAcpPermissionOutcome, pickAllowOptionId } from '../../../domain/session/permission'
 import type { AgentTransportHandlers, HostFsPort, HostTerminalPort } from '../../../ports'
 
-export { isAcpPermissionOutcome, pickAllowOptionId }
+export { isAcpElicitationResponse, isAcpPermissionOutcome, pickAllowOptionId }
 
 export interface AcpClientHandlerDeps extends AgentTransportHandlers {
   fs: HostFsPort
@@ -184,6 +185,59 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
     } catch (error) {
       throw toServerError(error, '释放终端失败')
     }
+  })
+
+  app.onRequest(methods.client.elicitation.create, async (ctx) => {
+    const params = ctx.params as unknown as Record<string, unknown>
+    const mode = typeof params.mode === 'string' ? params.mode : ''
+    const elicitationCap = deps.hostCapabilities?.elicitation
+    const allowed =
+      mode === 'form'
+        ? elicitationCap?.form === true
+        : mode === 'url'
+          ? elicitationCap?.url === true
+          : Boolean(elicitationCap?.form || elicitationCap?.url)
+    requireCapability(allowed, 'elicitation/create')
+
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
+    const requestId =
+      typeof params.requestId === 'string' || typeof params.requestId === 'number'
+        ? params.requestId
+        : undefined
+    const message = typeof params.message === 'string' ? params.message : ''
+    deps.onActivity?.(sessionId)
+    const resumeActivity = deps.onPauseActivity?.(sessionId)
+    try {
+      if (!deps.onElicitation) {
+        return { action: 'cancel' } as AcpElicitationResponse
+      }
+      const response = await deps.onElicitation({
+        sessionId,
+        requestId,
+        mode,
+        message,
+        params,
+        signal: ctx.signal,
+      })
+      return !ctx.signal.aborted && isAcpElicitationResponse(response)
+        ? response
+        : ({ action: 'cancel' } as AcpElicitationResponse)
+    } catch (error) {
+      console.error('[acp] elicitation/create 失败', error)
+      return { action: 'cancel' } as AcpElicitationResponse
+    } finally {
+      resumeActivity?.()
+      deps.onActivity?.(sessionId)
+    }
+  })
+
+  app.onNotification(methods.client.elicitation.complete, async (ctx) => {
+    const params = ctx.params as unknown as Record<string, unknown>
+    if (typeof params?.elicitationId !== 'string') return
+    deps.onElicitationComplete?.({
+      elicitationId: params.elicitationId,
+      ...(params._meta !== undefined ? { _meta: params._meta as Record<string, unknown> | null } : {}),
+    })
   })
 
   app.onNotification(methods.client.session.update, async (ctx) => {

@@ -87,6 +87,10 @@ export class AcpSessionHandle {
   async setConfigOption(configId: string, value: string | boolean): Promise<Result<unknown, AppError>> {
     return this.client.setSessionConfigOption(this.sessionId, configId, value)
   }
+
+  async setMode(modeId: string): Promise<Result<unknown, AppError>> {
+    return this.client.setSessionMode(this.sessionId, modeId)
+  }
 }
 
 /**
@@ -130,6 +134,10 @@ export class AcpClient {
 
   authenticate(methodId: string): Promise<Result<void, AppError>> {
     return this.engine.authenticate(methodId)
+  }
+
+  logout(): Promise<Result<void, AppError>> {
+    return this.engine.logout()
   }
 
   connect(): Promise<Result<{ status: AcpConnectionStatus; init: AgentInitializeResponse }, AppError>> {
@@ -208,6 +216,10 @@ export class AcpClient {
     value: string | boolean,
   ): Promise<Result<unknown, AppError>> {
     return this.engine.setSessionConfigOption(sessionId, configId, value)
+  }
+
+  setSessionMode(sessionId: string, modeId: string): Promise<Result<unknown, AppError>> {
+    return this.engine.setSessionMode(sessionId, modeId)
   }
 
   disconnect(reason?: string): Promise<void> {

@@ -1,6 +1,7 @@
 import type { AcpConnectionStatus } from '../../../domain/contracts'
 import { ACP_CLIENT_VERSION } from '../../../version'
 import { AcpClient } from '../sdk/acp-client'
+import { SidecarElicitations } from './elicitations'
 import { SidecarPermissions } from './permissions'
 import { sendClientError, sendError, sendNotification, sendResponse } from './rpc-output'
 
@@ -8,6 +9,7 @@ export class SidecarConnection {
   private currentClient: AcpClient | null = null
   private generation = 0
   readonly permissions = new SidecarPermissions()
+  readonly elicitations = new SidecarElicitations()
 
   constructor(
     private readonly clearSessions: () => void,
@@ -44,6 +46,7 @@ export class SidecarConnection {
         promptIdleTimeoutMs,
         promptMaxDurationMs,
         permissionTimeoutMs,
+        elicitationTimeoutMs,
         quotaCacheTtlMs,
         maxReadBytes,
         terminalOutputByteLimit,
@@ -54,6 +57,10 @@ export class SidecarConnection {
         typeof permissionTimeoutMs === 'number' && Number.isFinite(permissionTimeoutMs) && permissionTimeoutMs >= 0
           ? permissionTimeoutMs
           : 300_000
+      const effectiveElicitationTimeoutMs =
+        typeof elicitationTimeoutMs === 'number' && Number.isFinite(elicitationTimeoutMs) && elicitationTimeoutMs >= 0
+          ? elicitationTimeoutMs
+          : effectivePermissionTimeoutMs
       const next = new AcpClient({
         runtime: customCommand
           ? {
@@ -81,7 +88,10 @@ export class SidecarConnection {
         callbacks: {
           onStatusChange: (status: AcpConnectionStatus, detail?: string) => {
             if (generation !== this.generation) return
-            if (status === 'disconnected') this.permissions.cancelAll()
+            if (status === 'disconnected') {
+              this.permissions.cancelAll()
+              this.elicitations.cancelAll()
+            }
             sendNotification('status/change', { status, detail })
           },
           onSessionUpdate: (update: Record<string, unknown>) => {
@@ -99,6 +109,12 @@ export class SidecarConnection {
           onPermissionRequest: (payload) => generation === this.generation
             ? this.permissions.request(payload, effectivePermissionTimeoutMs)
             : Promise.resolve({ outcome: 'cancelled' }),
+          onElicitationRequest: (payload) => generation === this.generation
+            ? this.elicitations.request(payload, effectiveElicitationTimeoutMs)
+            : Promise.resolve({ action: 'cancel' }),
+          onElicitationComplete: (payload) => {
+            if (generation === this.generation) sendNotification('elicitation/complete', payload)
+          },
           onLog: (level, msg, meta) => {
             console.error(`[acp:${level}]`, msg, meta ?? '')
           },
@@ -147,6 +163,7 @@ export class SidecarConnection {
     this.currentClient = null
     this.clearSessions()
     this.permissions.cancelAll()
+    this.elicitations.cancelAll()
     return previous
   }
 }

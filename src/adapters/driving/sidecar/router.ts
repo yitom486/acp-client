@@ -65,6 +65,20 @@ export function createSidecarRouter() {
         break
       }
 
+      case 'client/logout': {
+        const client = connection.client
+        if (!client) {
+          return sendClientUnavailable(id, 'logout')
+        }
+        const result = await client.logout()
+        if (!result.ok) {
+          sendClientError(id, result.error)
+          return
+        }
+        sendResponse(id, { success: true })
+        break
+      }
+
       case 'agent/request': {
         const client = connection.client
         if (!client) {
@@ -80,6 +94,11 @@ export function createSidecarRouter() {
       case 'permission/respond': {
         const { requestId, outcome } = params ?? {}
         return connection.permissions.respond(id, requestId, outcome)
+      }
+
+      case 'elicitation/respond': {
+        const { requestId, response } = params ?? {}
+        return connection.elicitations.respond(id, requestId, response)
       }
 
       case 'client/disconnect':

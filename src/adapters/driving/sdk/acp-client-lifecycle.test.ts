@@ -90,8 +90,26 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
 
+  if (method === 'session/set_mode') {
+    send({ id, result: { modeId: params.modeId } });
+    return;
+  }
+
+  if (method === 'logout') {
+    if (mode === 'limited') {
+      send({ id, error: { code: -32601, message: 'Method not found: logout' } });
+    } else {
+      send({ id, result: {} });
+    }
+    return;
+  }
+
   if (method === 'session/prompt') {
     const text = params.prompt?.[0]?.text ?? '';
+    if (text === 'echo-blocks') {
+      send({ id, result: { stopReason: 'end_turn', receivedBlocks: params.prompt } });
+      return;
+    }
     if (text === 'fail-prompt') {
       send({ id, error: { code: -32010, message: 'Agent execution failed' } });
       return;
@@ -176,6 +194,18 @@ createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
 
+  if (method === 'fixture/elicit') {
+    const reqId = 'elicit-' + id;
+    hostRequests.set(reqId, (resp) => {
+      if (params.completeId) {
+        send({ method: 'elicitation/complete', params: { elicitationId: params.completeId } });
+      }
+      send({ id, result: resp });
+    });
+    send({ id: reqId, method: 'elicitation/create', params: params.request });
+    return;
+  }
+
   send({ id, error: { code: -32601, message: 'Method not found: ' + method } });
 });
 `
@@ -185,8 +215,17 @@ function createBlackboxClient(
   agentScript: string,
   opts?: {
     mode?: 'full' | 'limited'
-    hostCapabilities?: { readTextFile?: boolean; writeTextFile?: boolean; terminal?: boolean }
+    hostCapabilities?: {
+      readTextFile?: boolean
+      writeTextFile?: boolean
+      terminal?: boolean
+      elicitation?: { form?: boolean; url?: boolean }
+    }
     onSessionEvent?: (event: AcpSessionEvent) => void
+    onElicitationRequest?: Parameters<typeof AcpClient>[0] extends never
+      ? never
+      : NonNullable<ConstructorParameters<typeof AcpClient>[0]['callbacks']>['onElicitationRequest']
+    onElicitationComplete?: NonNullable<ConstructorParameters<typeof AcpClient>[0]['callbacks']>['onElicitationComplete']
   },
 ) {
   return new AcpClient({
@@ -203,6 +242,8 @@ function createBlackboxClient(
     hostCapabilities: opts?.hostCapabilities,
     callbacks: {
       onSessionEvent: opts?.onSessionEvent,
+      onElicitationRequest: opts?.onElicitationRequest,
+      onElicitationComplete: opts?.onElicitationComplete,
     },
   })
 }
@@ -449,6 +490,138 @@ describe('AcpClient black-box lifecycle, events, and host capabilities (real std
       expect(await client.deleteSession('s1')).toMatchObject({
         ok: false,
         error: { code: 'ACP_UNSUPPORTED', stage: 'delete_session' },
+      })
+      expect(await client.logout()).toMatchObject({
+        ok: false,
+        error: { code: 'ACP_UNSUPPORTED', stage: 'logout', rpcCode: -32601 },
+      })
+    } finally {
+      await client.disconnect()
+      await rm(workspaceRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }).catch(() => undefined)
+    }
+  })
+
+  it('covers elicitation/create (form & url), elicitation/complete, logout, session/set_mode, and extended prompt blocks', async () => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'acp-bb-v1-full-'))
+    const agentScript = join(workspaceRoot, 'agent.cjs')
+    await writeFile(agentScript, MOCK_ACP_AGENT)
+
+    const completedIds: string[] = []
+    const client = createBlackboxClient(workspaceRoot, agentScript, {
+      hostCapabilities: { elicitation: { form: true, url: true } },
+      onElicitationRequest: async ({ mode, message }) => {
+        if (mode === 'form') {
+          return { action: 'accept', content: { answer: `replied:${message}`, confirmed: true } }
+        }
+        return { action: 'accept' }
+      },
+      onElicitationComplete: ({ elicitationId }) => {
+        completedIds.push(elicitationId)
+      },
+    })
+
+    try {
+      const connected = await client.connect()
+      expect(connected.ok).toBe(true)
+      if (!connected.ok) return
+
+      const advertised = (connected.value.init as { _meta?: { clientCapabilities?: Record<string, unknown> } })._meta?.clientCapabilities
+      expect(advertised).toMatchObject({
+        elicitation: { form: {}, url: {} },
+      })
+
+      const opened = await client.createSession()
+      expect(opened.ok).toBe(true)
+      if (!opened.ok) return
+      const session = opened.value
+
+      // 1. session/set_mode validation & execution
+      expect(await session.setMode('')).toMatchObject({
+        ok: false,
+        error: { code: 'INVALID_ARGUMENT', stage: 'set_mode' },
+      })
+      expect(await session.setMode('plan')).toEqual({
+        ok: true,
+        value: { modeId: 'plan' },
+      })
+
+      // 2. Extended prompt content blocks (audio, resource_link, embedded text & blob resource)
+      const blocksResp = await session.prompt('echo-blocks', {
+        blocks: [
+          { type: 'audio', mimeType: 'audio/wav', data: 'UklGRg==' },
+          { type: 'resource_link', uri: 'file:///README.md', name: 'README.md', mimeType: 'text/markdown' },
+          { type: 'resource', resource: { uri: 'file:///a.ts', text: 'const a = 1', mimeType: 'text/typescript' } },
+          { type: 'resource', resource: { uri: 'file:///b.bin', blob: 'AQID', mimeType: 'application/octet-stream' } },
+        ],
+      })
+      expect(blocksResp.ok).toBe(true)
+      if (blocksResp.ok) {
+        const received = (blocksResp.value as { receivedBlocks: Array<{ type: string }> }).receivedBlocks
+        expect(received.map((b) => b.type)).toEqual(['text', 'audio', 'resource_link', 'resource', 'resource'])
+      }
+
+      // 3. elicitation/create (form)
+      const formRes = await client.requestAgent('fixture/elicit', {
+        request: {
+          mode: 'form',
+          sessionId: session.sessionId,
+          message: 'Enter target',
+          requestedSchema: { type: 'object', properties: { answer: { type: 'string' } } },
+        },
+      })
+      expect(formRes).toEqual({
+        ok: true,
+        value: { result: { action: 'accept', content: { answer: 'replied:Enter target', confirmed: true } } },
+      })
+
+      // 4. elicitation/create (url) + elicitation/complete notification
+      const urlRes = await client.requestAgent('fixture/elicit', {
+        completeId: 'elicit-url-42',
+        request: {
+          mode: 'url',
+          sessionId: session.sessionId,
+          elicitationId: 'elicit-url-42',
+          url: 'https://example.com/auth',
+          message: 'Finish login in browser',
+        },
+      })
+      expect(urlRes).toEqual({
+        ok: true,
+        value: { result: { action: 'accept' } },
+      })
+      expect(completedIds).toEqual(['elicit-url-42'])
+
+      // 5. logout succeeds cleanly
+      expect(await client.logout()).toEqual({ ok: true, value: undefined })
+    } finally {
+      await client.disconnect()
+      await rm(workspaceRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }).catch(() => undefined)
+    }
+  })
+
+  it('rejects elicitation/create with -32601 when elicitation capability is disabled', async () => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'acp-bb-elicit-off-'))
+    const agentScript = join(workspaceRoot, 'agent.cjs')
+    await writeFile(agentScript, MOCK_ACP_AGENT)
+
+    const client = createBlackboxClient(workspaceRoot, agentScript)
+    try {
+      expect((await client.connect()).ok).toBe(true)
+      const opened = await client.createSession()
+      expect(opened.ok).toBe(true)
+      if (!opened.ok) return
+
+      const denied = await client.requestAgent('fixture/elicit', {
+        request: {
+          mode: 'form',
+          sessionId: opened.value.sessionId,
+          message: 'Should be rejected',
+          requestedSchema: { type: 'object', properties: {} },
+        },
+      })
+      expect(denied).toMatchObject({
+        ok: true,
+        value: { error: { code: -32601 } },
       })
     } finally {
       await client.disconnect()

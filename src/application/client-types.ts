@@ -1,6 +1,7 @@
 import type {
-  AcpConnectionStatus, AcpHostCapabilities, AcpProxySettings, AcpRuntimeInfo,
-  AcpSessionOpenReport, AcpSessionRestoreMethod, AcpSessionRestorePolicy, AppResourceReport,
+  AcpConnectionStatus, AcpElicitationCompleteNotification, AcpHostCapabilities, AcpPromptContentBlock,
+  AcpProxySettings, AcpRuntimeInfo, AcpSessionOpenReport, AcpSessionRestoreMethod,
+  AcpSessionRestorePolicy, AppResourceReport,
 } from '../domain/contracts'
 import type { AcpCodeMode } from '../domain/session/code-mode'
 import type { AcpSessionEventListener } from '../domain/session/session-events'
@@ -9,10 +10,13 @@ import type {
   AcpRuntimePlugin, AgentTransportPort, HostPathsPort, ProcessLauncherPort,
   ProxySettingsStorePort, ReadonlyRuntimeRegistryPort, ResourceProvisionerPort,
 } from '../ports'
+import type { ElicitationCallback } from './elicitation-coordinator'
 import type { PermissionCallback } from './permission-coordinator'
 
 export interface AcpClientCallbacks {
   onPermissionRequest?: PermissionCallback
+  onElicitationRequest?: ElicitationCallback
+  onElicitationComplete?: (params: AcpElicitationCompleteNotification) => void
   onSessionUpdate?: (params: Record<string, unknown>) => void
   onSessionEvent?: AcpSessionEventListener
   onStatusChange?: (status: AcpConnectionStatus, detail?: string) => void
@@ -25,6 +29,8 @@ export interface AcpPromptOptions {
   idleTimeoutMs?: number
   maxDurationMs?: number
   images?: Array<{ mimeType: string; data: string }>
+  /** Full ACP v1 ContentBlock entries (`text`, `image`, `audio`, `resource_link`, `resource`). */
+  blocks?: AcpPromptContentBlock[]
 }
 
 export interface AcpCreateSessionOptions {

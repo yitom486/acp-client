@@ -36,8 +36,8 @@ export interface AppError {
 }
 
 export type AcpErrorStage =
-  | 'connect' | 'spawn' | 'initialize' | 'authenticate' | 'open_session' | 'mcp_recovery'
-  | 'prompt' | 'cancel' | 'configure' | 'list_sessions' | 'close_session' | 'delete_session' | 'agent_request'
+  | 'connect' | 'spawn' | 'initialize' | 'authenticate' | 'logout' | 'open_session' | 'mcp_recovery'
+  | 'prompt' | 'cancel' | 'configure' | 'set_mode' | 'list_sessions' | 'close_session' | 'delete_session' | 'agent_request'
 
 export type AcpErrorNextAction =
   | 'connect' | 'authenticate' | 'check_runtime' | 'check_mcp' | 'check_session'

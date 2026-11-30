@@ -90,20 +90,47 @@ export class SidecarSessions {
 
       case 'session/prompt': {
         try {
-          const { sessionId, promptText, timeoutMs, idleTimeoutMs, maxDurationMs, images } = params ?? {}
+          const { sessionId, promptText, timeoutMs, idleTimeoutMs, maxDurationMs, images, blocks } = params ?? {}
           const entry = this.active.get(sessionId)
           if (!entry) {
             return sendSessionUnavailable(id, 'prompt', sessionId)
           }
           this.currentSessionId = sessionId
 
-          const promptResult = await entry.handle.prompt(promptText, { timeoutMs, idleTimeoutMs, maxDurationMs, images })
+          const promptResult = await entry.handle.prompt(typeof promptText === 'string' ? promptText : '', {
+            timeoutMs,
+            idleTimeoutMs,
+            maxDurationMs,
+            images,
+            blocks,
+          })
           if (!promptResult.ok) {
             sendClientError(id, promptResult.error, -32005)
             return
           }
 
           sendResponse(id, { result: promptResult.value })
+        } catch (err: any) {
+          sendError(id, -32000, err?.message ?? String(err))
+        }
+        break
+      }
+
+      case 'session/set_mode': {
+        try {
+          const { sessionId, modeId } = params ?? {}
+          const entry = this.active.get(sessionId)
+          if (!entry) {
+            return sendSessionUnavailable(id, 'set_mode', sessionId)
+          }
+          this.currentSessionId = sessionId
+
+          const res = await entry.handle.setMode(modeId)
+          if (!res.ok) {
+            sendClientError(id, res.error, -32006)
+            return
+          }
+          sendResponse(id, { result: res.value ?? null })
         } catch (err: any) {
           sendError(id, -32000, err?.message ?? String(err))
         }

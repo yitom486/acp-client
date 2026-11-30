@@ -66,9 +66,16 @@ describe('AcpClient Headless SDK', () => {
           authenticated = true;
           return send({ result: {} });
         }
-        if (method === 'session/new') return authenticated
-          ? send({ result: { sessionId: 'test-session' } })
-          : send({ error: { code: -32000, message: 'Authentication required' } });
+        if (method === 'session/new') {
+          if (!authenticated) return send({ error: { code: -32000, message: 'Authentication required' } });
+          console.log(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: {
+            sessionId: 'test-session', update: {
+              sessionUpdate: 'available_commands_update',
+              availableCommands: [{ name: 'review', description: 'Review', input: { hint: 'branch' } }],
+            },
+          } }));
+          return send({ result: { sessionId: 'test-session' } });
+        }
         send({ error: { code: -32601, message: 'Method not found' } });
       });`
 
@@ -94,6 +101,9 @@ describe('AcpClient Headless SDK', () => {
             expect(await client.authenticate('oauth-personal')).toEqual({ ok: true, value: undefined })
           }
           expect(await client.createSession()).toMatchObject({ ok: true, value: { sessionId: 'test-session' } })
+          const commands = [{ name: 'review', description: 'Review', input: { hint: 'branch' } }]
+          expect(await client.waitForAvailableCommands('test-session', 1000)).toEqual(commands)
+          expect(client.getAvailableCommands('test-session')).toEqual(commands)
         } finally {
           await client.disconnect()
         }

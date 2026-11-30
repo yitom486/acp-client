@@ -1,0 +1,330 @@
+import { err, ok, type AcpConnectionStatus, type AcpErrorStage, type AcpProxySettings, type AppError, type Result } from '../domain/contracts'
+import { hasSessionCapability } from '../domain/session/session-capabilities'
+import type { AgentInitializeResponse, AgentRpcEndpoint, AgentTransportConnection, ManagedAgentProcess } from '../ports'
+import type { ClientConfiguration } from './client-configuration'
+import type { ClientResources } from './client-resources'
+import type { ClientSessions } from './client-sessions'
+import type { AcpClientEnginePorts } from './client-types'
+import { clientError, rpcFailure } from './client-error'
+
+type ConnectionSessions = Pick<ClientSessions,
+  'hasActivePrompts' | 'resetRecovery' | 'onPermission' | 'onUpdate' | 'touchSessionActivity' |
+  'pauseSessionActivity' | 'beginTeardown' | 'getSessionsToClose' | 'clear'>
+
+export class ClientConnection {
+  private status: AcpConnectionStatus = 'disconnected'
+  private processHandle: ManagedAgentProcess | null = null
+  private connection: AgentTransportConnection | null = null
+  private initResponse: AgentInitializeResponse | null = null
+  private connectionGen = 0
+  private disconnecting?: Promise<void>
+  private authenticatingEndpoint?: AgentRpcEndpoint
+
+  constructor(
+    private readonly config: ClientConfiguration,
+    private readonly ports: Pick<AcpClientEnginePorts, 'proxyStore' | 'processLauncher' | 'transport'>,
+    private readonly resources: ClientResources,
+    private readonly sessions: ConnectionSessions,
+  ) {}
+
+  get currentStatus(): AcpConnectionStatus {
+    return this.status
+  }
+
+  get isConnected(): boolean {
+    return this.status === 'connected' && this.connection !== null && !this.disconnecting
+  }
+
+  get agent(): unknown {
+    return this.connection?.rawAgent ?? this.connection?.endpoint ?? null
+  }
+
+  get initializeResponse(): AgentInitializeResponse | null {
+    return this.initResponse
+  }
+
+  get generation(): number {
+    return this.connectionGen
+  }
+
+  get endpoint(): AgentRpcEndpoint | undefined {
+    return this.connection?.endpoint
+  }
+
+  releaseSession(sessionId: string): void {
+    this.connection?.releaseSession?.(sessionId)
+  }
+
+  async authenticate(methodId: string): Promise<Result<void, AppError>> {
+    const stage = 'authenticate'
+    const endpoint = this.connection?.endpoint
+    if (!endpoint || !this.isConnected) {
+      return err(clientError(stage, 'ACP_NOT_CONNECTED', 'Agent is not connected'))
+    }
+    const method = this.initResponse?.authMethods?.find((entry) => entry.id === methodId)
+    if (!method) {
+      return err(clientError(stage, 'INVALID_ARGUMENT', 'Agent does not advertise this authentication method'))
+    }
+    if (method.type === 'terminal') {
+      return err(clientError(stage, 'INVALID_ARGUMENT', 'This authentication method requires an interactive terminal'))
+    }
+    if (this.authenticatingEndpoint === endpoint) {
+      return err(clientError(stage, 'INVALID_STATE', 'Authentication already in progress'))
+    }
+
+    this.authenticatingEndpoint = endpoint
+    try {
+      const result = await this.request(stage, 'authenticate', { methodId })
+      return result.ok ? ok(undefined) : result
+    } finally {
+      if (this.authenticatingEndpoint === endpoint) this.authenticatingEndpoint = undefined
+    }
+  }
+
+  async connect(): Promise<
+    Result<{ status: AcpConnectionStatus; init: AgentInitializeResponse }, AppError>
+  > {
+    if (this.disconnecting) await this.disconnecting
+    if (this.sessions.hasActivePrompts) {
+      return err(clientError('connect', 'ACP_PROTOCOL_ERROR', 'Agent 正在回答，请结束后重新连接'))
+    }
+    if (this.isConnected && this.initResponse) {
+      return ok({ status: this.status, init: this.initResponse })
+    }
+    if (this.status === 'connecting') {
+      return err(clientError('connect', 'ACP_PROTOCOL_ERROR', 'Agent 正在连接'))
+    }
+
+    this.connectionGen += 1
+    this.sessions.resetRecovery()
+    const connectGen = this.connectionGen
+    let stage: AcpErrorStage = 'connect'
+
+    try {
+      this.setStatus('connecting')
+
+      // 1. Pre-spawn blocker check
+      const blocker = this.config.plugin.spawn?.resolveBlocker?.()
+      if (blocker) {
+        this.setStatus('error', blocker)
+        return err(clientError('spawn', 'ACP_SPAWN_ERROR', blocker))
+      }
+
+      // 2. Dynamic CLI command resolution (explicit custom AcpRuntimeInfo is never overwritten)
+      const effectiveRuntime = { ...this.config.runtimeInfo }
+      if (!this.config.hasCustomRuntime && this.config.plugin.spawn?.resolveCommand) {
+        const resolved = this.config.plugin.spawn.resolveCommand()
+        if (!resolved) {
+          const message = `运行时 CLI 未安装: ${this.config.runtimeInfo.id}`
+          this.setStatus('error', message)
+          return err(clientError('spawn', 'ACP_SPAWN_ERROR', message))
+        }
+        effectiveRuntime.command = resolved.command
+        effectiveRuntime.args = resolved.args
+      }
+
+      // 3. Proxy & environment synthesis
+      const storedProxy = await this.ports.proxyStore.read(this.config.dataDir)
+      const effectiveProxy: AcpProxySettings = this.config.proxyOverride
+        ? { ...storedProxy, ...this.config.proxyOverride }
+        : storedProxy
+      const proxyEnv = this.ports.proxyStore.buildSpawnEnv(effectiveProxy)
+      const baseEnv = this.config.plugin.spawn?.getSpawnEnv?.(effectiveProxy) ?? proxyEnv
+      const spawnEnv = {
+        ...baseEnv,
+        env: { ...(baseEnv.env ?? {}), ...this.config.extraEnv },
+      }
+
+      let finalEnv = spawnEnv.env
+      let profileTag: string | null = null
+      if (this.resources.enabled) {
+        const prepared = await this.resources.prepare(effectiveRuntime.command, spawnEnv.env,
+          () => connectGen === this.connectionGen && this.currentStatus === 'connecting')
+        if (!prepared) return err(clientError(stage, 'CANCELLED', '连接已取消'))
+        finalEnv = { ...spawnEnv.env, ...prepared.env }
+        profileTag = prepared.profileTag
+      }
+
+      await this.config.plugin.spawn?.beforeSpawn?.()
+      if (connectGen !== this.connectionGen || this.currentStatus !== 'connecting') {
+        return err(clientError(stage, 'CANCELLED', '连接已取消'))
+      }
+
+      // 5. Launch or reuse warm agent process
+      stage = 'spawn'
+      let reuseDegraded = false
+      let reusedProcess: ManagedAgentProcess | null = null
+      if (profileTag) {
+        const reuse = this.ports.processLauncher.tryReuse({
+          runtimeId: this.config.runtimeInfo.id,
+          scopeKey: this.config.processScopeKey,
+          expectedTag: profileTag,
+          isBusy: (proc) => this.sessions.hasActivePrompts && this.processHandle === proc,
+        })
+        if (reuse.status === 'hit') {
+          reusedProcess = reuse.process
+        } else if (reuse.status === 'busy') {
+          reusedProcess = reuse.process
+          reuseDegraded = true
+          this.config.callbacks.onLog?.(
+            'warn',
+            '应用资源摘要已变更但旧进程正忙，沿用旧进程并降级，新摘要下次冷启动生效',
+          )
+        }
+      }
+
+      const processHandle =
+        reusedProcess ??
+        this.ports.processLauncher.launch({
+          runtime: effectiveRuntime,
+          cwd: this.config.workspaceRoot,
+          scopeKey: this.config.processScopeKey,
+          env: finalEnv,
+          envRemove: spawnEnv.envRemove,
+          profileTag,
+          onStderrLine: (line) => this.config.callbacks.onStderrLine?.(line),
+          onExit: (code, signal) => {
+            if (this.connectionGen !== connectGen) return
+            this.config.callbacks.onLog?.('warn', `Agent 进程已退出 (code: ${code}, signal: ${signal})`)
+            if (this.status === 'connected' || this.status === 'connecting') {
+              void this.disconnect('Agent 进程异常终止')
+            }
+          },
+        })
+      this.processHandle = processHandle
+
+      // 6. Connect ACP transport port
+      stage = 'connect'
+      this.connection = this.ports.transport.connect({
+        process: processHandle,
+        runtimeId: this.config.runtimeInfo.id,
+        clientInfo: this.config.clientInfo,
+        handlers: {
+          getWorkspaceRoot: () => this.config.workspaceRoot,
+          onPermission: (payload) => this.sessions.onPermission(payload),
+          onSessionUpdate: (params) => {
+            if (connectGen === this.connectionGen) this.sessions.onUpdate(params)
+          },
+          onActivity: (sessionId) => this.sessions.touchSessionActivity(sessionId),
+          onPauseActivity: (sessionId) => this.sessions.pauseSessionActivity(sessionId),
+          maxReadBytes: this.config.maxReadBytes,
+          hostCapabilities: this.config.hostCapabilities,
+        },
+      })
+
+      // 7. ACP initialize handshake
+      stage = 'initialize'
+      const initResp = await this.connection.endpoint.request<AgentInitializeResponse>(
+        'initialize',
+        {
+          protocolVersion: 1,
+          clientInfo: this.config.clientInfo,
+          clientCapabilities: {
+            fs: { readTextFile: this.config.hostCapabilities.readTextFile, writeTextFile: this.config.hostCapabilities.writeTextFile },
+            terminal: this.config.hostCapabilities.terminal,
+            session: {
+              configOptions: { boolean: {} },
+            },
+          },
+        },
+        { timeoutMs: this.config.requestTimeoutMs },
+      )
+
+      if (connectGen !== this.connectionGen) {
+        return err(clientError(stage, 'CANCELLED', 'Connection changed during initialization'))
+      }
+      this.initResponse = initResp
+
+      this.resources.observeAgent(initResp, processHandle, reuseDegraded)
+
+      this.setStatus('connected')
+      return ok({ status: 'connected', init: initResp })
+    } catch (e) {
+      if (connectGen !== this.connectionGen) {
+        return err(clientError(stage, 'CANCELLED', '连接已被新请求取代'))
+      }
+      const message = e instanceof Error ? e.message : String(e)
+      this.setStatus('error', message)
+      await this.disconnect(message)
+      return err(rpcFailure(stage, e, stage === 'spawn' ? 'ACP_SPAWN_ERROR' : 'ACP_PROTOCOL_ERROR'))
+    }
+  }
+
+  async request<T>(stage: AcpErrorStage, method: string, params: unknown): Promise<Result<T, AppError>> {
+    const endpoint = this.connection?.endpoint
+    if (!endpoint || !this.isConnected) {
+      return err(clientError(stage, 'ACP_NOT_CONNECTED', 'Agent is not connected'))
+    }
+    const generation = this.connectionGen
+    try {
+      const response = await endpoint.request<T>(method, params, { timeoutMs: this.config.requestTimeoutMs })
+      if (generation === this.connectionGen) return ok(response)
+    } catch (error) {
+      if (generation === this.connectionGen) return err(rpcFailure(stage, error))
+    }
+    return err(clientError(stage, 'CANCELLED', 'Connection changed during request'))
+  }
+
+  requestAgent(method: string, params?: unknown): Promise<Result<unknown, AppError>> {
+    if (typeof method !== 'string' || !method.trim()) {
+      return Promise.resolve(err(clientError('agent_request', 'INVALID_ARGUMENT', 'Agent method is required')))
+    }
+    return this.request('agent_request', method, params)
+  }
+
+  disconnect(reason?: string): Promise<void> {
+    if (this.disconnecting) return this.disconnecting
+    ++this.connectionGen
+    this.disconnecting = Promise.resolve().then(() => this.teardown(reason)).finally(() => {
+      this.disconnecting = undefined
+    })
+    return this.disconnecting
+  }
+
+  private async teardown(reason?: string): Promise<void> {
+    this.sessions.beginTeardown()
+    this.setStatus('disconnected', reason)
+    this.resources.clearReport()
+
+    if (hasSessionCapability(this.initResponse?.agentCapabilities, 'close') && this.connection) {
+      const sessions = this.sessions.getSessionsToClose()
+      const failed = await this.connection.endpoint.closeSessions(sessions).catch(() => sessions)
+      if (failed.length) {
+        this.config.log('warn', 'Session close failed before process teardown', {
+          count: failed.length,
+        })
+      }
+    }
+
+    this.sessions.clear()
+
+    try {
+      this.connection?.close()
+    } catch {
+      // ignore teardown errors
+    } finally {
+      this.connection = null
+      this.initResponse = null
+    }
+
+    if (this.processHandle && this.processHandle.isAlive()) {
+      try {
+        this.processHandle.kill()
+      } catch {
+        // ignore kill errors
+      }
+      this.processHandle = null
+    }
+
+    await this.resources.dispose()
+  }
+
+  private setStatus(status: AcpConnectionStatus, detail?: string): void {
+    this.status = status
+    try {
+      this.config.callbacks.onStatusChange?.(status, detail)
+    } catch (error) {
+      this.config.log('warn', 'Status listener failed', error)
+    }
+  }
+}

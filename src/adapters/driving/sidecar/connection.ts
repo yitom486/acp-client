@@ -1,0 +1,148 @@
+import type { AcpConnectionStatus } from '../../../domain/contracts'
+import { ACP_CLIENT_VERSION } from '../../../version'
+import { AcpClient } from '../sdk/acp-client'
+import { SidecarPermissions } from './permissions'
+import { sendClientError, sendError, sendNotification, sendResponse } from './rpc-output'
+
+export class SidecarConnection {
+  private currentClient: AcpClient | null = null
+  private generation = 0
+  readonly permissions = new SidecarPermissions()
+
+  constructor(private readonly clearSessions: () => void) {}
+
+  get client(): AcpClient | null {
+    return this.currentClient
+  }
+
+  async connect(id: string | number, params: any): Promise<void> {
+    const generation = ++this.generation
+    try {
+      try {
+        await this.detach()?.disconnect()
+      } catch {
+        // A connection can still be replaced when cleanup reports an error.
+      }
+      if (generation !== this.generation) {
+        sendError(id, -32800, 'Connection request superseded')
+        return
+      }
+
+      const {
+        runtime,
+        workspaceRoot,
+        clientInfo,
+        dataDir,
+        proxy,
+        env,
+        customCommand,
+        customArgs,
+        requestTimeoutMs,
+        promptIdleTimeoutMs,
+        promptMaxDurationMs,
+        permissionTimeoutMs,
+        quotaCacheTtlMs,
+        maxReadBytes,
+        terminalOutputByteLimit,
+        hostCapabilities,
+        resources,
+      } = params ?? {}
+      const effectivePermissionTimeoutMs =
+        typeof permissionTimeoutMs === 'number' && Number.isFinite(permissionTimeoutMs) && permissionTimeoutMs >= 0
+          ? permissionTimeoutMs
+          : 300_000
+      const next = new AcpClient({
+        runtime: customCommand
+          ? {
+              id: runtime ?? 'custom',
+              name: runtime ?? 'Custom Agent',
+              description: 'Custom command launched via acp-engine',
+              command: customCommand,
+              args: Array.isArray(customArgs) ? customArgs : [],
+              requiredEnvKeys: [],
+            }
+          : runtime ?? 'codex-acp',
+        workspaceRoot: workspaceRoot ?? process.cwd(),
+        clientInfo: clientInfo ?? { name: 'acp-engine', version: ACP_CLIENT_VERSION },
+        dataDir,
+        proxy,
+        env,
+        requestTimeoutMs,
+        promptIdleTimeoutMs,
+        promptMaxDurationMs,
+        quotaCacheTtlMs,
+        maxReadBytes,
+        terminalOutputByteLimit,
+        hostCapabilities,
+        resources,
+        callbacks: {
+          onStatusChange: (status: AcpConnectionStatus, detail?: string) => {
+            if (generation !== this.generation) return
+            if (status === 'disconnected') this.permissions.cancelAll()
+            sendNotification('status/change', { status, detail })
+          },
+          onSessionUpdate: (update: Record<string, unknown>) => {
+            if (generation !== this.generation) return
+            sendNotification('session/update', update)
+          },
+          onSessionEvent: (event) => {
+            if (generation === this.generation) sendNotification('session/event', event)
+          },
+          onStderrLine: (line: string) => {
+            if (generation !== this.generation) return
+            sendNotification('stderr/line', { line })
+          },
+          onPermissionRequest: (payload) => generation === this.generation
+            ? this.permissions.request(payload, effectivePermissionTimeoutMs)
+            : Promise.resolve({ outcome: 'cancelled' }),
+          onLog: (level, msg, meta) => {
+            console.error(`[acp:${level}]`, msg, meta ?? '')
+          },
+        },
+      })
+      this.currentClient = next
+
+      const connectResult = await next.connect()
+      if (generation !== this.generation) {
+        sendError(id, -32800, 'Connection request superseded')
+        return
+      }
+      if (!connectResult.ok) {
+        sendClientError(id, connectResult.error, -32001)
+        return
+      }
+
+      sendResponse(id, {
+        success: true,
+        status: next.currentStatus,
+        initResponse: connectResult.value.init,
+      })
+    } catch (err: any) {
+      sendError(id, -32000, err?.message ?? String(err))
+    }
+  }
+
+  async disconnect(id: string | number): Promise<void> {
+    const generation = ++this.generation
+    try {
+      await this.detach()?.disconnect()
+      if (generation === this.generation) sendNotification('status/change', { status: 'disconnected' })
+      sendResponse(id, { success: true })
+    } catch (err: any) {
+      sendError(id, -32000, err?.message ?? String(err))
+    }
+  }
+
+  async shutdown(): Promise<void> {
+    ++this.generation
+    try { await this.detach()?.disconnect() } catch {}
+  }
+
+  private detach(): AcpClient | null {
+    const previous = this.currentClient
+    this.currentClient = null
+    this.clearSessions()
+    this.permissions.cancelAll()
+    return previous
+  }
+}

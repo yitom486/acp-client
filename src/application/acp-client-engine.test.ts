@@ -56,6 +56,8 @@ describe('AcpClientEngine (pure in-memory hexagonal core test — zero OS proces
     const rpcCalls: Array<{ method: string; params: unknown }> = []
     const killed = vi.fn()
     const closed = vi.fn()
+    const closingSession = Promise.withResolvers<void>()
+    const allowSessionClose = Promise.withResolvers<void>()
 
     const fakeProcess: ManagedAgentProcess = {
       id: 'fake-proc-1',
@@ -113,6 +115,8 @@ describe('AcpClientEngine (pure in-memory hexagonal core test — zero OS proces
       },
       async closeSessions(sessionIds: Iterable<string>): Promise<string[]> {
         rpcCalls.push({ method: 'session/close', params: [...sessionIds] })
+        closingSession.resolve()
+        await allowSessionClose.promise
         return []
       },
       createActivityController() {
@@ -197,10 +201,30 @@ describe('AcpClientEngine (pure in-memory hexagonal core test — zero OS proces
 
     // Cancel + graceful disconnect closes owned sessions & kills process
     expect(await engine.cancelSession('sess-1')).toEqual({ ok: true, value: undefined })
+    const previousHandlers = capturedHandlers
+    const disconnecting = engine.disconnect()
+    await closingSession.promise
+    const reconnecting = engine.connect()
+    try {
+      expect(engine.disconnect()).toBe(disconnecting)
+      expect(rpcCalls.filter(call => call.method === 'initialize')).toHaveLength(1)
+      expect(closed).not.toHaveBeenCalled()
+    } finally {
+      allowSessionClose.resolve()
+    }
+    await disconnecting
+    expect(await reconnecting).toMatchObject({ ok: true })
+    expect(engine.isConnected).toBe(true)
+    expect(rpcCalls.filter(call => call.method === 'initialize')).toHaveLength(2)
+    previousHandlers?.onSessionUpdate({
+      sessionId: 'sess-1',
+      update: { sessionUpdate: 'available_commands_update', availableCommands: [{ name: 'stale' }] },
+    })
+    expect(engine.getAvailableCommands('sess-1')).toBeUndefined()
     await engine.disconnect()
     expect(engine.isConnected).toBe(false)
-    expect(closed).toHaveBeenCalledTimes(1)
-    expect(killed).toHaveBeenCalledTimes(1)
-    expect(rpcCalls.some((c) => c.method === 'session/close')).toBe(true)
+    expect(closed).toHaveBeenCalledTimes(2)
+    expect(killed).toHaveBeenCalledTimes(2)
+    expect(rpcCalls).toContainEqual({ method: 'session/close', params: ['sess-1'] })
   })
 })

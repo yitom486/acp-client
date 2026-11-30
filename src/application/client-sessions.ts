@@ -1,0 +1,462 @@
+import { err, ok, type AcpAgentQuota, type AcpErrorStage, type AcpListSessionsOptions, type AcpSessionPage, type AppError, type Result } from '../domain/contracts'
+import { AvailableCommandsCache, type AcpAvailableCommand } from '../domain/session/available-commands'
+import { QuotaCache } from '../domain/session/quota'
+import { hasSessionCapability, parseLoadSessionSupported, parseResumeSessionSupported } from '../domain/session/session-capabilities'
+import { readPromptStopReason, type AcpSessionEventListener } from '../domain/session/session-events'
+import { SdkRequestTimeoutError, type AgentRpcEndpoint, type AgentTransportHandlers, type SdkRequestActivityController } from '../ports'
+import type { ClientConfiguration } from './client-configuration'
+import type { ClientConnection } from './client-connection'
+import type { ClientResources, ResourceSession } from './client-resources'
+import { ClientSessionEvents } from './client-session-events'
+import type { AcpCreateSessionOptions, AcpPromptOptions, AcpSessionOpened } from './client-types'
+import { clientError, rpcFailure } from './client-error'
+import { AcpMcpRecoveryCancelledError, AcpMcpSessionRecovery } from './mcp-session-recovery'
+import { PermissionCoordinator } from './permission-coordinator'
+import { AcpSessionRestoreError, restoreOrCreateAcpSession } from './session-open'
+
+const ACP_METHODS = {
+  sessionPrompt: 'session/prompt',
+  sessionCancel: 'session/cancel',
+  sessionSetConfigOption: 'session/set_config_option',
+} as const
+
+type SessionConnection = Pick<ClientConnection,
+  'endpoint' | 'generation' | 'initializeResponse' | 'isConnected' | 'request' | 'releaseSession'>
+
+export class ClientSessions {
+  private suppressRecoveryUpdates = false
+
+  private readonly commandsCache = new AvailableCommandsCache()
+  private readonly quotaCache = new QuotaCache()
+  private readonly permissions = new PermissionCoordinator()
+  private readonly mcpRecovery: AcpMcpSessionRecovery
+  private readonly inflightTrackers = new Map<string, SdkRequestActivityController>()
+  private readonly sessionLedger = new Map<string, ResourceSession>()
+  private readonly endingSessions = new Set<string>()
+  private readonly restoringSessions = new Set<string>()
+  private readonly endedSessions = new Set<string>()
+  private readonly events: ClientSessionEvents
+
+  constructor(
+    private readonly config: ClientConfiguration,
+    private readonly resources: ClientResources,
+    private readonly getConnection: () => SessionConnection,
+  ) {
+    this.events = new ClientSessionEvents(config)
+    this.mcpRecovery = new AcpMcpSessionRecovery({
+      request: (method, params, signal) => {
+        const endpoint = this.connection.endpoint
+        if (!endpoint) throw new AcpMcpRecoveryCancelledError('ACP connection closed')
+        return endpoint.request(method, params, { cancellationSignal: signal })
+      },
+      requestTimeoutMs: this.config.requestTimeoutMs,
+      getCapabilities: () => ({
+        resume: Boolean(
+          this.connection.initializeResponse &&
+            parseResumeSessionSupported(this.connection.initializeResponse.agentCapabilities ?? null),
+        ),
+        load: Boolean(
+          this.connection.initializeResponse &&
+            parseLoadSessionSupported(this.connection.initializeResponse.agentCapabilities ?? null),
+        ),
+      }),
+      isConnected: () => this.connection.isConnected,
+      isBusy: (sessionId) => [...this.inflightTrackers.keys()].some((id) => id !== sessionId),
+      onSuppressUpdates: (suppress) => {
+        this.suppressRecoveryUpdates = suppress
+      },
+      onEvent: (event) =>
+        this.config.callbacks.onLog?.('info', 'mcp.recovery.' + event.type, {
+          sessionId: event.sessionId,
+          method: event.method,
+        }),
+    })
+  }
+
+  private get connection(): SessionConnection {
+    return this.getConnection()
+  }
+
+  get hasActivePrompts(): boolean {
+    return this.inflightTrackers.size > 0
+  }
+
+  resetRecovery(): void {
+    this.mcpRecovery.reset()
+  }
+
+  onPermission(payload: Parameters<AgentTransportHandlers['onPermission']>[0]) {
+    return this.permissions.handleRequest(this.config.callbacks.onPermissionRequest, payload)
+  }
+
+  onUpdate(params: Record<string, unknown>): void {
+    this.commandsCache.observe(params)
+    this.quotaCache.observe(params, this.config.runtimeInfo.id)
+    if (!this.suppressRecoveryUpdates) this.events.onUpdate(params)
+  }
+
+  subscribeSession(sessionId: string, listener: AcpSessionEventListener): () => void {
+    return this.events.subscribeSession(sessionId, listener)
+  }
+
+  touchSessionActivity(sessionId?: string): void {
+    if (sessionId) {
+      this.inflightTrackers.get(sessionId)?.touch()
+      return
+    }
+    for (const tracker of this.inflightTrackers.values()) {
+      tracker.touch()
+    }
+  }
+
+  pauseSessionActivity(sessionId?: string): () => void {
+    if (sessionId) {
+      return this.inflightTrackers.get(sessionId)?.pause() ?? (() => undefined)
+    }
+    const resumes = [...this.inflightTrackers.values()].map((tracker) => tracker.pause())
+    let released = false
+    return () => {
+      if (released) return
+      released = true
+      for (const resume of resumes) resume()
+    }
+  }
+
+  getCachedQuota(sessionId?: string): AcpAgentQuota | undefined {
+    return this.quotaCache.get(sessionId, this.config.runtimeInfo.id)
+  }
+
+  async getQuota(sessionId?: string): Promise<AcpAgentQuota | null> {
+    const cached = this.getCachedQuota(sessionId)
+    if (cached && this.config.quotaCacheTtlMs > 0 && Date.now() - cached.updatedAt < this.config.quotaCacheTtlMs) {
+      return cached
+    }
+    if (this.config.plugin.quota?.probeQuota) {
+      const probed = await this.config.plugin.quota.probeQuota({ sessionId })
+      if (probed) {
+        this.quotaCache.set(probed, sessionId)
+        return probed
+      }
+    }
+    return cached ?? null
+  }
+
+  getAvailableCommands(sessionId: string): AcpAvailableCommand[] | undefined {
+    return this.commandsCache.get(sessionId)
+  }
+
+  waitForAvailableCommands(sessionId: string, timeoutMs = 150): Promise<AcpAvailableCommand[] | undefined> {
+    return this.commandsCache.wait(sessionId, timeoutMs)
+  }
+
+  async createSession(
+    options?: AcpCreateSessionOptions,
+  ): Promise<Result<AcpSessionOpened, AppError>> {
+    const endpoint = this.connection.endpoint
+    if (!endpoint || !this.connection.isConnected) {
+      return err(clientError('open_session', 'ACP_NOT_CONNECTED', 'Agent is not connected'))
+    }
+    const { resumeSessionId, restorePolicy } = options ?? {}
+    if ((resumeSessionId != null && typeof resumeSessionId !== 'string') ||
+      (restorePolicy !== undefined && restorePolicy !== 'restore-or-create' && restorePolicy !== 'restore-only') ||
+      (restorePolicy === 'restore-only' && !resumeSessionId?.trim())) {
+      return err(clientError('open_session', 'INVALID_ARGUMENT', 'Invalid restorePolicy or resumeSessionId'))
+    }
+    if (options?.mcpServers !== undefined && !Array.isArray(options.mcpServers)) {
+      return err(clientError('open_session', 'INVALID_ARGUMENT', 'mcpServers must be an array'))
+    }
+    const restoringId = resumeSessionId?.trim()
+    if (this.mcpRecovery.isRecovering || (restoringId &&
+      (this.endingSessions.has(restoringId) || this.restoringSessions.has(restoringId) || this.inflightTrackers.has(restoringId)))) {
+      return err(clientError('open_session', 'INVALID_STATE', 'Wait for session operations before opening a session'))
+    }
+
+    const generation = this.connection.generation
+    const init = this.connection.initializeResponse
+    const resumeSupported = Boolean(init && parseResumeSessionSupported(init.agentCapabilities ?? null))
+    const loadSupported = Boolean(init && parseLoadSessionSupported(init.agentCapabilities ?? null))
+    if (restoringId) this.restoringSessions.add(restoringId)
+
+    try {
+      const plan = this.resources.planSession(options, this.connection.initializeResponse?.agentCapabilities)
+      const { mcpServers, sessionMeta } = plan
+
+      const openResult = await restoreOrCreateAcpSession({
+        request: (method, params) => {
+          if (generation !== this.connection.generation) throw new Error('Connection changed while opening session')
+          return endpoint.request(method, params, { timeoutMs: this.config.requestTimeoutMs })
+        },
+        cwd: this.config.workspaceRoot,
+        resumeSessionId: resumeSessionId ?? null,
+        restorePolicy,
+        resumeSupported,
+        loadSupported,
+        mcpServers,
+        sessionMeta,
+        preserveMcpOnRetry: true,
+        log: (level, msg, meta) => this.config.callbacks.onLog?.(level, msg, meta),
+      })
+
+      if (generation !== this.connection.generation || !this.connection.isConnected) {
+        return err(clientError('open_session', 'CANCELLED', 'Connection changed while opening session'))
+      }
+      if (options?.mcpHealth && mcpServers.length) {
+        this.mcpRecovery.register({
+          sessionId: openResult.sessionId,
+          cwd: this.config.workspaceRoot,
+          mcpServers,
+          sessionMeta: openResult.nativeSessionAccepted ? sessionMeta : undefined,
+          monitor: options.mcpHealth,
+        })
+      } else {
+        this.mcpRecovery.unregister(openResult.sessionId)
+      }
+
+      const resourceSession: ResourceSession = {
+        restoreMethod: openResult.restoreMethod,
+        generation: this.connection.generation,
+        skillsExposed: openResult.mcpServersAccepted ? plan.skillsExposed : 'none',
+        nativeRules: openResult.nativeSessionAccepted,
+      }
+      this.sessionLedger.set(openResult.sessionId, resourceSession)
+      this.endedSessions.delete(openResult.sessionId)
+
+      const resourceReport = this.resources.reportSession(resourceSession)
+
+      return ok({
+        sessionId: openResult.sessionId,
+        restoreMethod: openResult.restoreMethod,
+        configOptions: openResult.configOptions,
+        resourceReport,
+        openReport: {
+          sessionId: openResult.sessionId,
+          requestedSessionId: openResult.requestedSessionId ?? null,
+          restoreMethod: openResult.restoreMethod,
+          sessionRestored: openResult.sessionRestored && openResult.sessionId === openResult.requestedSessionId,
+          restoreAttempts: openResult.restoreAttempts,
+          mcpStatus: mcpServers.length === 0 ? 'none' : openResult.mcpServersAccepted ? 'accepted' : 'not_accepted',
+        },
+      })
+    } catch (e) {
+      if (generation !== this.connection.generation) {
+        return err(clientError('open_session', 'CANCELLED', 'Connection changed while opening session'))
+      }
+      if (e instanceof AcpSessionRestoreError) {
+        return err({
+          ...clientError('open_session', 'ACP_SESSION_RESTORE_FAILED', e.message),
+          requestedSessionId: e.requestedSessionId,
+          restoreAttempts: e.restoreAttempts,
+        })
+      }
+      return err(rpcFailure('open_session', e))
+    } finally {
+      if (restoringId && generation === this.connection.generation) this.restoringSessions.delete(restoringId)
+    }
+  }
+
+  async listSessions(options: AcpListSessionsOptions = {}): Promise<Result<AcpSessionPage, AppError>> {
+    const stage = 'list_sessions'
+    if (!this.connection.isConnected) return err(clientError(stage, 'ACP_NOT_CONNECTED', 'Agent is not connected'))
+    if (!hasSessionCapability(this.connection.initializeResponse?.agentCapabilities, 'list')) {
+      return err(clientError(stage, 'ACP_UNSUPPORTED', 'Agent does not advertise session/list'))
+    }
+    const { cwd, cursor } = options ?? {}
+    if ((cwd != null && (typeof cwd !== 'string' || !this.resources.isAbsolutePath(cwd))) ||
+      (cursor != null && typeof cursor !== 'string')) {
+      return err(clientError(stage, 'INVALID_ARGUMENT', 'Session list requires an absolute cwd and a string cursor when provided'))
+    }
+    const result = await this.connection.request<AcpSessionPage & { cursor?: string | null }>(stage, 'session/list', { cwd, cursor })
+    if (!result.ok) return result
+    const page = result.value
+    if (!Array.isArray(page?.sessions) || page.sessions.some(session =>
+      typeof session?.sessionId !== 'string' || typeof session.cwd !== 'string')) {
+      return err(clientError(stage, 'ACP_PROTOCOL_ERROR', 'Agent returned an invalid session list'))
+    }
+    const nextCursor = page.nextCursor !== undefined ? page.nextCursor : page.cursor
+    if (nextCursor != null && typeof nextCursor !== 'string') {
+      return err(clientError(stage, 'ACP_PROTOCOL_ERROR', 'Agent returned an invalid session cursor'))
+    }
+    return ok({ sessions: page.sessions, nextCursor: nextCursor ?? null })
+  }
+
+  closeSession(sessionId: string): Promise<Result<void, AppError>> {
+    return this.endSession('close', sessionId)
+  }
+
+  deleteSession(sessionId: string): Promise<Result<void, AppError>> {
+    return this.endSession('delete', sessionId)
+  }
+
+  private async endSession(action: 'close' | 'delete', sessionId: string): Promise<Result<void, AppError>> {
+    const stage = action === 'close' ? 'close_session' : 'delete_session'
+    const method = `session/${action}`
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
+      return err(clientError(stage, 'INVALID_ARGUMENT', 'Session ID is required'))
+    }
+    if (!this.connection.isConnected) return err(clientError(stage, 'ACP_NOT_CONNECTED', 'Agent is not connected'))
+    if (!hasSessionCapability(this.connection.initializeResponse?.agentCapabilities, action)) {
+      return err(clientError(stage, 'ACP_UNSUPPORTED', `Agent does not advertise ${method}`))
+    }
+    if (this.inflightTrackers.has(sessionId) || this.endingSessions.has(sessionId) || this.restoringSessions.has(sessionId)) {
+      return err(clientError(stage, 'INVALID_STATE', 'Session has an operation in progress'))
+    }
+    const generation = this.connection.generation
+    this.endingSessions.add(sessionId)
+    try {
+      const result = await this.connection.request(stage, method, { sessionId })
+      if (!result.ok) return result
+      if (generation !== this.connection.generation) return err(clientError(stage, 'CANCELLED', 'Connection changed during request'))
+      this.sessionLedger.delete(sessionId)
+      this.endedSessions.add(sessionId)
+      this.resources.forgetSession(sessionId)
+      this.commandsCache.delete(sessionId)
+      this.quotaCache.delete(sessionId)
+      this.events.delete(sessionId)
+      this.mcpRecovery.unregister(sessionId)
+      this.permissions.cancel('session_cancelled', sessionId)
+      try {
+        this.connection.releaseSession(sessionId)
+      } catch (error) {
+        this.config.log('warn', 'Session terminal cleanup failed', error)
+      }
+      return ok(undefined)
+    } finally {
+      if (generation === this.connection.generation) this.endingSessions.delete(sessionId)
+    }
+  }
+
+  async promptSession(
+    sessionId: string,
+    promptText: string,
+    options?: AcpPromptOptions,
+  ): Promise<Result<unknown, AppError>> {
+    const endpoint = this.connection.endpoint
+    if (!endpoint || !this.connection.isConnected) {
+      return err(clientError('prompt', 'ACP_NOT_CONNECTED', 'Agent is not connected'))
+    }
+    const unavailable = this.sessionOperationError('prompt', sessionId)
+    if (unavailable) return err(unavailable)
+    if (this.inflightTrackers.has(sessionId)) return err(clientError('prompt', 'INVALID_STATE', 'Session already has an in-flight prompt'))
+
+    const generation = this.connection.generation
+    const result = await this.runPrompt(endpoint, generation, sessionId, promptText, options)
+    if (generation === this.connection.generation) {
+      this.events.emit(result.ok
+        ? { type: 'prompt_finished', sessionId, raw: result.value, stopReason: readPromptStopReason(result.value) }
+        : { type: 'prompt_failed', sessionId, error: result.error })
+    }
+    return result
+  }
+
+  private async runPrompt(
+    endpoint: AgentRpcEndpoint,
+    generation: number,
+    sessionId: string,
+    promptText: string,
+    options?: AcpPromptOptions,
+  ): Promise<Result<unknown, AppError>> {
+    const tracker = endpoint.createActivityController()
+    this.inflightTrackers.set(sessionId, tracker)
+    let stage: AcpErrorStage = 'mcp_recovery'
+
+    try {
+      await this.mcpRecovery.ensureReady(sessionId)
+      if (generation !== this.connection.generation || !this.connection.isConnected) {
+        throw new AcpMcpRecoveryCancelledError('ACP connection changed')
+      }
+      stage = 'prompt'
+
+      const prompt: Array<Record<string, unknown>> = [{ type: 'text', text: promptText }]
+      for (const image of options?.images ?? []) {
+        if (!image?.data || !image?.mimeType) continue
+        prompt.push({ type: 'image', mimeType: image.mimeType, data: image.data })
+      }
+
+      const compat = this.resources.buildCompatPrepend(sessionId, generation, this.sessionLedger.get(sessionId))
+      const blocks = compat ? [{ type: 'text', text: compat }, ...prompt] : prompt
+
+      const hasIdleOption = options?.idleTimeoutMs !== undefined
+      const hasTimeoutOption = options?.timeoutMs !== undefined
+      const idleTimeoutMs = hasIdleOption
+        ? options!.idleTimeoutMs!
+        : hasTimeoutOption
+          ? 0
+          : this.config.promptIdleTimeoutMs
+      const maxDurationMs = options?.maxDurationMs ?? options?.timeoutMs ?? this.config.promptMaxDurationMs
+
+      const response = await endpoint.requestWithActivity(
+        ACP_METHODS.sessionPrompt,
+        { sessionId, prompt: blocks },
+        { idleTimeoutMs, maxDurationMs, activity: tracker },
+      )
+      if (generation !== this.connection.generation) return err(clientError(stage, 'CANCELLED', 'ACP connection changed'))
+      return ok(response)
+    } catch (e) {
+      if (generation !== this.connection.generation || e instanceof AcpMcpRecoveryCancelledError) {
+        return err(clientError(stage, 'CANCELLED', e instanceof AcpMcpRecoveryCancelledError ? e.message : 'ACP connection changed'))
+      }
+      if (e instanceof SdkRequestTimeoutError && stage === 'prompt') {
+        this.permissions.cancel('session_cancelled', sessionId)
+        void endpoint.notify(ACP_METHODS.sessionCancel, { sessionId }).catch(() => undefined)
+      }
+      return err(rpcFailure(stage, e))
+    } finally {
+      if (generation === this.connection.generation) this.inflightTrackers.delete(sessionId)
+    }
+  }
+
+  private sessionOperationError(stage: AcpErrorStage, sessionId: string): AppError | undefined {
+    if (this.endedSessions.has(sessionId)) return { ...clientError(stage, 'INVALID_STATE', 'Session is closed or deleted'), nextAction: 'check_session' }
+    if (this.endingSessions.has(sessionId) || this.restoringSessions.has(sessionId)) {
+      return clientError(stage, 'INVALID_STATE', 'Session has an operation in progress')
+    }
+  }
+
+  async cancelSession(sessionId: string): Promise<Result<void, AppError>> {
+    const endpoint = this.connection.endpoint
+    if (!endpoint || !this.connection.isConnected) return err(clientError('cancel', 'ACP_NOT_CONNECTED', 'Agent is not connected'))
+    const unavailable = this.sessionOperationError('cancel', sessionId)
+    if (unavailable) return err(unavailable)
+    this.mcpRecovery.cancel(sessionId)
+    const generation = this.connection.generation
+    try {
+      const notifying = endpoint.notify(ACP_METHODS.sessionCancel, { sessionId })
+      this.permissions.cancel('session_cancelled', sessionId)
+      await notifying
+      if (generation === this.connection.generation) return ok(undefined)
+    } catch (error) {
+      if (generation === this.connection.generation) return err(rpcFailure('cancel', error))
+    }
+    return err(clientError('cancel', 'CANCELLED', 'Connection changed during cancellation'))
+  }
+
+  async setSessionConfigOption(
+    sessionId: string,
+    configId: string,
+    value: string | boolean,
+  ): Promise<Result<unknown, AppError>> {
+    const unavailable = this.sessionOperationError('configure', sessionId)
+    if (unavailable) return err(unavailable)
+    return this.connection.request('configure', ACP_METHODS.sessionSetConfigOption, { sessionId, configId, value })
+  }
+
+  beginTeardown(): void {
+    this.mcpRecovery.reset()
+    this.inflightTrackers.clear()
+    this.permissions.cancel('connection_closed')
+  }
+
+  getSessionsToClose(): string[] {
+    return [...this.sessionLedger.keys()].filter(id => !this.endingSessions.has(id))
+  }
+
+  clear(): void {
+    this.sessionLedger.clear()
+    this.resources.clearSessionGuides()
+    this.commandsCache.clear()
+    this.endingSessions.clear()
+    this.endedSessions.clear()
+    this.restoringSessions.clear()
+    this.events.clear()
+  }
+}

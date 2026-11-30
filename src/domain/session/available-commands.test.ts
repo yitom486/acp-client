@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { AvailableCommandsCache, extractAvailableCommands, formatCommandPrompt } from './available-commands'
-import { AcpClient } from '../../adapters/driving/sdk/acp-client'
 
 const upd = (sessionId: string, availableCommands: unknown) => ({
   sessionId,
@@ -54,11 +53,13 @@ describe('available_commands_update', () => {
     expect(formatCommandPrompt('/init')).toBe('/init')
   })
 
-  it('AcpClient exposes cached commands by sessionId', () => {
-    const client = new AcpClient({ workspaceRoot: process.cwd() })
-    const handler = (client as any).engine.commandsCache as AvailableCommandsCache
-    const params = upd('s9', [{ name: 'x', description: 'd', input: { hint: 'h' } }])
-    handler.observe(params)
-    expect(client.getAvailableCommands('s9')).toEqual([{ name: 'x', description: 'd', input: { hint: 'h' } }])
+  it('releases pending waiters when a session or connection is cleared', async () => {
+    const cache = new AvailableCommandsCache()
+    const closedSession = cache.wait('closed', 5000)
+    const disconnectedSession = cache.wait('disconnected', 5000)
+    cache.delete('closed')
+    expect(await closedSession).toBeUndefined()
+    cache.clear()
+    expect(await disconnectedSession).toBeUndefined()
   })
 })

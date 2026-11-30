@@ -109,7 +109,7 @@ describe('AcpClient Headless SDK', () => {
         }
       }
     } finally {
-      await rm(workspaceRoot, { recursive: true, force: true })
+      await rm(workspaceRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }).catch(() => undefined)
     }
   })
 })

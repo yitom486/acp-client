@@ -9,7 +9,10 @@ export class SidecarConnection {
   private generation = 0
   readonly permissions = new SidecarPermissions()
 
-  constructor(private readonly clearSessions: () => void) {}
+  constructor(
+    private readonly clearSessions: () => void,
+    private readonly onSessionUpdate?: (update: Record<string, unknown>) => void,
+  ) {}
 
   get client(): AcpClient | null {
     return this.currentClient
@@ -83,6 +86,7 @@ export class SidecarConnection {
           },
           onSessionUpdate: (update: Record<string, unknown>) => {
             if (generation !== this.generation) return
+            this.onSessionUpdate?.(update)
             sendNotification('session/update', update)
           },
           onSessionEvent: (event) => {

@@ -50,6 +50,8 @@ export interface RuntimeResourceCapability {
   supportedBridgeVersions?: readonly string[]
   prepareOverlay?: (input: RuntimeResourcePrepInput) => Promise<AppResourcePrep>
   sessionMeta?: (directory: string) => Record<string, unknown> | undefined
+  /** Allow `sessionMeta` even when `configurationScope: 'session'` created an isolated config home. */
+  allowSessionMetaWithIsolatedConfig?: boolean
   /** Declarative layout for `configurationScope: 'session'` isolated config homes. */
   sessionConfigLayout?: SessionConfigLayoutSpec
 }

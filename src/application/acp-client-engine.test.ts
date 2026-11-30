@@ -227,4 +227,203 @@ describe('AcpClientEngine (pure in-memory hexagonal core test — zero OS proces
     expect(killed).toHaveBeenCalledTimes(2)
     expect(rpcCalls).toContainEqual({ method: 'session/close', params: ['sess-1'] })
   })
+
+  it('skips closeSessions RPC and clears handle when child process exits unexpectedly', async () => {
+    const customPlugin: AcpRuntimePlugin = {
+      id: 'crash-agent',
+      manifest: {
+        id: 'crash-agent',
+        name: 'Crash Agent',
+        description: 'Unexpected exit test',
+        command: 'crash-agent',
+        args: [],
+        requiredEnvKeys: [],
+      },
+      auth: { probeAuth: emptyAcpAuthPreflight },
+    }
+
+    let alive = true
+    let triggerExit: ((code: number | null, signal: string | null) => void) | undefined
+    const closeSessions = vi.fn(async () => [])
+    const kill = vi.fn()
+    const logs: Array<{ level: string; message: string }> = []
+
+    const fakePorts: AcpClientEnginePorts = {
+      runtimeRegistry: createFakeRegistry(customPlugin),
+      processLauncher: {
+        launch: ({ onExit }) => {
+          triggerExit = onExit
+          return {
+            id: 'proc-crash',
+            runtimeId: 'crash-agent',
+            pid: 9999,
+            isAlive: () => alive,
+            kill,
+          }
+        },
+        tryReuse: () => ({ status: 'miss' }),
+      },
+      transport: {
+        connect: () => ({
+          endpoint: {
+            async request<T = unknown>(method: string): Promise<T> {
+              if (method === 'initialize') {
+                return {
+                  protocolVersion: 1,
+                  authMethods: [],
+                  agentInfo: { name: 'crash', version: '1.0.0' },
+                  agentCapabilities: { sessionCapabilities: { close: {} } },
+                } as T
+              }
+              if (method === 'session/new') return { sessionId: 's-crash', configOptions: [] } as T
+              throw new Error(`Unexpected RPC: ${method}`)
+            },
+            requestWithActivity: async <T = unknown>() => ({} as T),
+            notify: async () => undefined,
+            closeSessions,
+            createActivityController: () => ({ touch: () => undefined, pause: () => () => undefined }),
+          },
+          close: () => undefined,
+        }),
+      },
+      proxyStore: {
+        read: async () => ({ enabled: false, host: '127.0.0.1', port: 7897 }),
+        save: async (s) => ok(s),
+        buildSpawnEnv: () => ({ env: {}, envRemove: [] }),
+      },
+      paths: { getDefaultDataDir: () => '/memory/acp-client' },
+      resources: {
+        isAbsolutePath: (p) => p.startsWith('/'),
+        readResourcesDir: () => ({ directoryReadable: false, rules: null, skills: [], warnings: [] }),
+        readRulesText: () => null,
+        digestResources: () => null,
+        createSessionConfigHome: async () => {
+          throw new Error('unused')
+        },
+        buildSkillsMcpServer: () => null,
+      },
+      defaultClientVersion: '0.2.2-test',
+      defaultMaxReadBytes: 1024,
+      generateScopeKey: () => 'crash-scope',
+    }
+
+    const engine = new AcpClientEngine(
+      {
+        runtime: customPlugin,
+        workspaceRoot: '/memory/workspace',
+        callbacks: {
+          onLog: (level, message) => logs.push({ level, message }),
+        },
+      },
+      fakePorts,
+    )
+
+    expect((await engine.connect()).ok).toBe(true)
+    expect((await engine.createSession()).ok).toBe(true)
+
+    alive = false
+    triggerExit?.(1, null)
+    await engine.disconnect()
+
+    expect(closeSessions).not.toHaveBeenCalled()
+    expect(kill).not.toHaveBeenCalled()
+    expect(logs.some((entry) => entry.message.includes('Session close failed'))).toBe(false)
+  })
+
+  it('honors plugin resources.allowSessionMetaWithIsolatedConfig without hardcoding runtime ids', async () => {
+    const createPlugin = (id: string, allowSessionMetaWithIsolatedConfig: boolean): AcpRuntimePlugin => ({
+      id,
+      manifest: {
+        id,
+        name: id,
+        description: 'Isolated config test',
+        command: id,
+        args: [],
+        requiredEnvKeys: [],
+      },
+      auth: { probeAuth: emptyAcpAuthPreflight },
+      resources: {
+        capability: { entry: '_meta.customResources', strategy: 'native-session', configHome: null },
+        supportedBridgeVersions: ['1.0.0'],
+        sessionMeta: (dir) => ({ customResources: { dir } }),
+        allowSessionMetaWithIsolatedConfig,
+        sessionConfigLayout: {
+          kind: 'simple-config',
+          rulesFileName: 'AGENTS.md',
+          nativeRules: false,
+          buildEnv: ({ configDir }) => ({ CUSTOM_DIR: configDir }),
+        },
+      },
+    })
+
+    const run = async (allow: boolean) => {
+      const plugin = createPlugin(allow ? 'custom-allow' : 'custom-deny', allow)
+      let capturedSessionParams: Record<string, unknown> | undefined
+      const engine = new AcpClientEngine(
+        {
+          runtime: plugin,
+          workspaceRoot: '/memory/workspace',
+          resources: { directory: '/memory/resources', configurationScope: 'session' },
+        },
+        {
+          runtimeRegistry: createFakeRegistry(plugin),
+          processLauncher: {
+            launch: () => ({ id: 'p', runtimeId: plugin.id, pid: 1, isAlive: () => true, kill: () => undefined }),
+            tryReuse: () => ({ status: 'miss' }),
+          },
+          transport: {
+            connect: () => ({
+              endpoint: {
+                async request<T = unknown>(method: string, params?: unknown): Promise<T> {
+                  if (method === 'initialize') {
+                    return { protocolVersion: 1, authMethods: [], agentInfo: { name: plugin.id, version: '1.0.0' } } as T
+                  }
+                  if (method === 'session/new') {
+                    capturedSessionParams = params as Record<string, unknown>
+                    return { sessionId: 's-1' } as T
+                  }
+                  throw new Error(`Unexpected RPC: ${method}`)
+                },
+                requestWithActivity: async <T = unknown>() => ({} as T),
+                notify: async () => undefined,
+                closeSessions: async () => [],
+                createActivityController: () => ({ touch: () => undefined, pause: () => () => undefined }),
+              },
+              close: () => undefined,
+            }),
+          },
+          proxyStore: {
+            read: async () => ({ enabled: false, host: '127.0.0.1', port: 7897 }),
+            save: async (s) => ok(s),
+            buildSpawnEnv: () => ({ env: {}, envRemove: [] }),
+          },
+          paths: { getDefaultDataDir: () => '/memory/acp-client' },
+          resources: {
+            isAbsolutePath: (p) => p.startsWith('/'),
+            readResourcesDir: () => ({ directoryReadable: true, rules: null, skills: [], warnings: [] }),
+            readRulesText: () => null,
+            digestResources: () => 'digest-1',
+            createSessionConfigHome: async () => ({
+              directory: '/memory/tmp-config',
+              rulesFile: '/memory/tmp-config/AGENTS.md',
+              nativeRules: false,
+              env: { CUSTOM_DIR: '/memory/tmp-config' },
+              dispose: async () => undefined,
+            }),
+            buildSkillsMcpServer: () => null,
+          },
+          defaultClientVersion: '0.2.2-test',
+          defaultMaxReadBytes: 1024,
+          generateScopeKey: () => 'iso-scope',
+        },
+      )
+      expect((await engine.connect()).ok).toBe(true)
+      expect((await engine.createSession()).ok).toBe(true)
+      await engine.disconnect()
+      return capturedSessionParams
+    }
+
+    expect((await run(true))?._meta).toEqual({ customResources: { dir: '/memory/resources' } })
+    expect((await run(false))?._meta).toBeUndefined()
+  })
 })

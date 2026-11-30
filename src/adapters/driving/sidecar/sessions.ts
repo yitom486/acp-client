@@ -3,17 +3,37 @@ import type { SidecarConnection } from './connection'
 import { extractModelOptions } from './model-options'
 import { sendClientError, sendClientUnavailable, sendError, sendResponse, sendSessionUnavailable } from './rpc-output'
 
+interface ActiveSidecarSession {
+  handle: AcpSessionHandle
+  configOptions: unknown
+}
+
 export class SidecarSessions {
-  private readonly active = new Map<string, AcpSessionHandle>()
+  private readonly active = new Map<string, ActiveSidecarSession>()
+  private currentSessionId: string | null = null
 
   clear(): void {
     this.active.clear()
+    this.currentSessionId = null
+  }
+
+  observeSessionUpdate(params: Record<string, unknown>): void {
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId : null
+    if (!sessionId) return
+    const entry = this.active.get(sessionId)
+    if (!entry) return
+    const update = params.update as Record<string, unknown> | undefined
+    if (update?.sessionUpdate === 'config_option_update' && update.configOptions !== undefined) {
+      entry.configOptions = update.configOptions
+    }
   }
 
   getStatus() {
-    const entry = this.active.values().next().value
+    const entry =
+      (this.currentSessionId ? this.active.get(this.currentSessionId) : undefined) ??
+      [...this.active.values()].at(-1)
     return {
-      sessionId: entry?.sessionId ?? null,
+      sessionId: entry?.handle.sessionId ?? null,
       modelOptions: entry?.configOptions ? extractModelOptions(entry.configOptions) : null,
     }
   }
@@ -45,9 +65,11 @@ export class SidecarSessions {
             sendError(id, -32800, 'Connection changed while opening session')
             return
           }
-          this.active.set(handle.sessionId, handle)
+          const activeEntry: ActiveSidecarSession = { handle, configOptions: handle.configOptions }
+          this.active.set(handle.sessionId, activeEntry)
+          this.currentSessionId = handle.sessionId
           const availableCommands = await current.waitForAvailableCommands(handle.sessionId, 150)
-          if (connection.client !== current || !current.isConnected || this.active.get(handle.sessionId) !== handle) {
+          if (connection.client !== current || !current.isConnected || this.active.get(handle.sessionId)?.handle !== handle) {
             sendError(id, -32800, 'Connection or session changed while opening session')
             return
           }
@@ -57,8 +79,8 @@ export class SidecarSessions {
             openReport: handle.openReport,
             resourceReport: handle.resourceReport,
             ...(availableCommands ? { availableCommands } : {}),
-            configOptions: handle.configOptions,
-            modelOptions: extractModelOptions(handle.configOptions),
+            configOptions: activeEntry.configOptions,
+            modelOptions: extractModelOptions(activeEntry.configOptions),
           })
         } catch (err: any) {
           sendError(id, -32000, err?.message ?? String(err))
@@ -69,12 +91,13 @@ export class SidecarSessions {
       case 'session/prompt': {
         try {
           const { sessionId, promptText, timeoutMs, idleTimeoutMs, maxDurationMs, images } = params ?? {}
-          const session = this.active.get(sessionId)
-          if (!session) {
+          const entry = this.active.get(sessionId)
+          if (!entry) {
             return sendSessionUnavailable(id, 'prompt', sessionId)
           }
+          this.currentSessionId = sessionId
 
-          const promptResult = await session.prompt(promptText, { timeoutMs, idleTimeoutMs, maxDurationMs, images })
+          const promptResult = await entry.handle.prompt(promptText, { timeoutMs, idleTimeoutMs, maxDurationMs, images })
           if (!promptResult.ok) {
             sendClientError(id, promptResult.error, -32005)
             return
@@ -91,18 +114,22 @@ export class SidecarSessions {
       case 'session/set_config': {
         try {
           const { sessionId, configId, value } = params ?? {}
-          const session = this.active.get(sessionId)
-          if (!session) {
+          const entry = this.active.get(sessionId)
+          if (!entry) {
             return sendSessionUnavailable(id, 'configure', sessionId)
           }
+          this.currentSessionId = sessionId
 
-          const res = await session.setConfigOption(configId, value)
+          const res = await entry.handle.setConfigOption(configId, value)
           if (!res.ok) {
             sendClientError(id, res.error, -32006)
             return
           }
 
           const rawUpdated = (res.value as any)?.configOptions ?? (res.value as any)
+          if (rawUpdated !== undefined) {
+            entry.configOptions = rawUpdated
+          }
           const modelOptions = extractModelOptions(rawUpdated)
 
           sendResponse(id, {
@@ -138,6 +165,9 @@ export class SidecarSessions {
         if (!result.ok) return sendClientError(id, result.error)
         if (connection.client !== current) return sendError(id, -32800, 'Connection changed during session operation')
         this.active.delete(sessionId)
+        if (this.currentSessionId === sessionId) {
+          this.currentSessionId = [...this.active.keys()].at(-1) ?? null
+        }
         sendResponse(id, { success: true })
         break
       }

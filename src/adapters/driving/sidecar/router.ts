@@ -6,7 +6,10 @@ import { sendClientError, sendClientUnavailable, sendError, sendResponse } from 
 
 export function createSidecarRouter() {
   const sessions = new SidecarSessions()
-  const connection = new SidecarConnection(() => sessions.clear())
+  const connection = new SidecarConnection(
+    () => sessions.clear(),
+    (update) => sessions.observeSessionUpdate(update),
+  )
 
   async function handle(id: string | number, method: string, params: any): Promise<void> {
     if (typeof method === 'string' && method.startsWith('session/')) return sessions.handle(id, method, params, connection)

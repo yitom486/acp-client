@@ -153,7 +153,7 @@ export class ClientResources {
     }
 
     const sessionMeta = mergeSessionMeta(
-      (!this.sessionConfig || this.config.runtimeInfo.id === 'agy') &&
+      (!this.sessionConfig || this.config.plugin.resources?.allowSessionMetaWithIsolatedConfig === true) &&
         this.config.resourcesDir &&
         this.report?.bridgeSupported
         ? this.config.plugin.resources?.sessionMeta?.(this.config.resourcesDir)

@@ -43,6 +43,7 @@ export const agyRuntimePlugin: AcpRuntimePlugin = {
       }
     },
     sessionMeta: (directory) => ({ appResources: { directory } }),
+    allowSessionMetaWithIsolatedConfig: true,
     sessionConfigLayout: {
       kind: 'simple-config',
       rulesFileName: 'AGENTS.md',

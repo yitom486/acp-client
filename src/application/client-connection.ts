@@ -286,13 +286,16 @@ export class ClientConnection {
     this.setStatus('disconnected', reason)
     this.resources.clearReport()
 
-    if (hasSessionCapability(this.initResponse?.agentCapabilities, 'close') && this.connection) {
+    const processAlive = this.processHandle ? this.processHandle.isAlive() : true
+    if (processAlive && hasSessionCapability(this.initResponse?.agentCapabilities, 'close') && this.connection) {
       const sessions = this.sessions.getSessionsToClose()
-      const failed = await this.connection.endpoint.closeSessions(sessions).catch(() => sessions)
-      if (failed.length) {
-        this.config.log('warn', 'Session close failed before process teardown', {
-          count: failed.length,
-        })
+      if (sessions.length > 0) {
+        const failed = await this.connection.endpoint.closeSessions(sessions).catch(() => sessions)
+        if (failed.length) {
+          this.config.log('warn', 'Session close failed before process teardown', {
+            count: failed.length,
+          })
+        }
       }
     }
 
@@ -307,13 +310,14 @@ export class ClientConnection {
       this.initResponse = null
     }
 
-    if (this.processHandle && this.processHandle.isAlive()) {
+    const proc = this.processHandle
+    this.processHandle = null
+    if (proc && proc.isAlive()) {
       try {
-        this.processHandle.kill()
+        proc.kill()
       } catch {
         // ignore kill errors
       }
-      this.processHandle = null
     }
 
     await this.resources.dispose()

@@ -46,4 +46,58 @@ describe('antigravityCliRuntimePlugin（官方 agy acp 插件）', () => {
       rmSync(root, { recursive: true, force: true })
     }
   })
+
+  it('Windows 探测优先命中 %LOCALAPPDATA%\\agy\\bin\\agy.exe，并兼容旧目录与缺失返回 null', () => {
+    const root = mkdtempSync(join(tmpdir(), 'agy-cli-win-resolve-'))
+    try {
+      const localAppData = join(root, 'AppData', 'Local')
+      const userProfile = root
+      const officialBin = join(localAppData, 'agy', 'bin', 'agy.exe')
+      const legacyBin = join(localAppData, 'antigravity', 'agy.exe')
+      const profileBin = join(userProfile, '.local', 'bin', 'agy.exe')
+
+      mkdirSync(join(localAppData, 'antigravity'), { recursive: true })
+      writeFileSync(legacyBin, '')
+      expect(
+        resolveAntigravityCliCommand({
+          platform: 'win32',
+          env: { PATH: '', LOCALAPPDATA: localAppData, USERPROFILE: userProfile },
+          home: root,
+        }),
+      ).toEqual({ command: legacyBin, args: ['acp'] })
+
+      mkdirSync(join(localAppData, 'agy', 'bin'), { recursive: true })
+      writeFileSync(officialBin, '')
+      expect(
+        resolveAntigravityCliCommand({
+          platform: 'win32',
+          env: { PATH: '', LOCALAPPDATA: localAppData, USERPROFILE: userProfile },
+          home: root,
+        }),
+      ).toEqual({ command: officialBin, args: ['acp'] })
+
+      rmSync(officialBin)
+      rmSync(legacyBin)
+      mkdirSync(join(userProfile, '.local', 'bin'), { recursive: true })
+      writeFileSync(profileBin, '')
+      expect(
+        resolveAntigravityCliCommand({
+          platform: 'win32',
+          env: { PATH: '', LOCALAPPDATA: localAppData, USERPROFILE: userProfile },
+          home: root,
+        }),
+      ).toEqual({ command: profileBin, args: ['acp'] })
+
+      rmSync(profileBin)
+      expect(
+        resolveAntigravityCliCommand({
+          platform: 'win32',
+          env: { PATH: '', LOCALAPPDATA: localAppData, USERPROFILE: userProfile },
+          home: root,
+        }),
+      ).toBeNull()
+    } finally {
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
 })

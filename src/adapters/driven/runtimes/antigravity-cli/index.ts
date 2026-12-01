@@ -52,7 +52,10 @@ export function resolveAntigravityCliCommand(
       env.LOCALAPPDATA?.trim() ||
       (env.USERPROFILE?.trim() ? join(env.USERPROFILE.trim(), 'AppData', 'Local') : '')
     const userProfile = env.USERPROFILE?.trim() || home
-    if (localAppData) candidates.push(join(localAppData, 'antigravity', 'agy.exe'))
+    if (localAppData) {
+      candidates.push(join(localAppData, 'agy', 'bin', 'agy.exe'))
+      candidates.push(join(localAppData, 'antigravity', 'agy.exe'))
+    }
     if (userProfile) candidates.push(join(userProfile, '.local', 'bin', 'agy.exe'))
   } else if (home) {
     candidates.push(join(home, '.local', 'bin', 'agy'))

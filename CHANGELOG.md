@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.1] - 2026-12-01
+
+### Added
+- **Terminal pre-create approval & custom FS wrapping**: Added optional `onBeforeTerminalCreate` callback (`TerminalCreateApprovalRequest` / `TerminalCreateApprovalDecision`) on `AgentTransportHandlers` & `AcpClientCallbacks`, widened `HostTerminalPort.create` to allow async results, and exposed `hostFs` / `wrapFs` options on `AcpClient` & `createDefaultAcpPorts` (along with Core type exports `HostFsPort`, `HostTerminalPort`, `AcpMcpProcessRestartInput`, and `AcpDisconnectOptions`).
+- **Warm process lifecycle controls**: Added `processScopeKey`, `executionContext`, `reuseWarmProcess`, `disconnect(..., { keepProcessWarm })`, and automatic single cold-start fallback when a reused warm process fails transport connect or `initialize`.
+- **MCP health & recovery observability**: Exposed `activeClients`, `lastDiscoveredAt`, and typed `McpDiscoveryTimeoutError` on `McpConnectionHealth` / `AcpMcpHealthMonitor`, and wired `classifyError` + optional `onRestartProcess` (`onMcpColdRestart` callback) into `AcpMcpSessionRecovery`.
+
 ## [0.3.0] - 2026-12-01
 
 ### Added

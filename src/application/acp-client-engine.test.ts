@@ -887,4 +887,133 @@ describe('AcpClientEngine (pure in-memory hexagonal core test — zero OS proces
     expect(launchedArgs).toEqual(['acp', '--process-per-session'])
     await engine.disconnect()
   })
+
+  it('supports keepProcessWarm, executionContext matching, and single cold-start fallback on failed warm handshake', async () => {
+    let seq = 0
+    let failFirstWarmHandshake = true
+    const onColdStart = vi.fn(async () => undefined)
+    const killFns: Array<ReturnType<typeof vi.fn>> = []
+    let liveHandle: ManagedAgentProcess | null = null
+    const launchedContexts: Array<string | undefined> = []
+    const reuseContexts: Array<string | undefined> = []
+
+    const fakePlugin: AcpRuntimePlugin = {
+      id: 'warm-agent',
+      manifest: {
+        id: 'warm-agent',
+        name: 'Warm Agent',
+        description: 'Warm reuse test runtime',
+        command: 'warm-agent',
+        args: ['acp'],
+        requiredEnvKeys: [],
+      },
+      auth: { probeAuth: emptyAcpAuthPreflight },
+      spawn: { onColdStart },
+    }
+
+    const ports: AcpClientEnginePorts = {
+      runtimeRegistry: createFakeRegistry(fakePlugin),
+      processLauncher: {
+        launch({ runtime, scopeKey, executionContext }) {
+          launchedContexts.push(`${scopeKey}:${executionContext}`)
+          const kill = vi.fn(() => {
+            alive = false
+            if (liveHandle === proc) liveHandle = null
+          })
+          let alive = true
+          killFns.push(kill)
+          const proc: ManagedAgentProcess = {
+            id: `warm-${++seq}`,
+            runtimeId: runtime.id,
+            pid: 1000 + seq,
+            executionContext,
+            isAlive: () => alive,
+            kill,
+          }
+          liveHandle = proc
+          return proc
+        },
+        tryReuse({ executionContext }) {
+          reuseContexts.push(executionContext)
+          if (liveHandle && liveHandle.isAlive() && liveHandle.executionContext === executionContext) {
+            return { status: 'hit', process: liveHandle }
+          }
+          return { status: 'miss' }
+        },
+      },
+      transport: {
+        connect({ process }) {
+          let closedTransport = false
+          return {
+            endpoint: {
+              async request<T = unknown>(method: string): Promise<T> {
+                if (method === 'initialize') {
+                  if (process.id === 'warm-1' && failFirstWarmHandshake) {
+                    failFirstWarmHandshake = false
+                    throw new Error('stale warm socket')
+                  }
+                  return { protocolVersion: 1, authMethods: [] } as T
+                }
+                throw new Error(`Unexpected RPC: ${method}`)
+              },
+              requestWithActivity: async <T = unknown>() => ({} as T),
+              notify: async () => undefined,
+              closeSessions: async () => [],
+              createActivityController: () => ({ touch: () => undefined, pause: () => () => undefined }),
+            },
+            close() {
+              closedTransport = true
+            },
+            get closed() {
+              return closedTransport
+            },
+          } as ReturnType<AcpClientEnginePorts['transport']['connect']>
+        },
+      },
+      proxyStore: {
+        read: async () => ({ enabled: false, host: '127.0.0.1', port: 7897 }),
+        save: async (s) => ok(s),
+        buildSpawnEnv: () => ({ env: {}, envRemove: [] }),
+      },
+      paths: { getDefaultDataDir: () => '/memory/acp-client' },
+      resources: {
+        isAbsolutePath: (p) => p.startsWith('/'),
+        readResourcesDir: () => ({ directoryReadable: false, rules: null, skills: [], warnings: [] }),
+        readRulesText: () => null,
+        digestResources: () => null,
+        createSessionConfigHome: async () => { throw new Error('unused') },
+        buildSkillsMcpServer: () => null,
+      },
+      defaultClientVersion: '0.3.1-test',
+      defaultMaxReadBytes: 1024,
+      generateScopeKey: () => 'fallback-scope',
+    }
+
+    // 1. Cold start and keepProcessWarm across disconnect
+    const engine1 = new AcpClientEngine(
+      { workspaceRoot: '/ws', runtime: 'warm-agent', processScopeKey: 'win-1', executionContext: 'wsl:Ubuntu', reuseWarmProcess: true },
+      ports,
+    )
+    // Bypass failFirstWarmHandshake for the very first cold start:
+    failFirstWarmHandshake = false
+    expect((await engine1.connect()).ok).toBe(true)
+    await engine1.disconnect('switch', { keepProcessWarm: true })
+    expect(killFns[0]).not.toHaveBeenCalled()
+    expect(liveHandle?.id).toBe('warm-1')
+
+    // 2. Second connect reuses warm-1, fails initialize, kills warm-1, runs onColdStart, and recovers on warm-2
+    failFirstWarmHandshake = true
+    const engine2 = new AcpClientEngine(
+      { workspaceRoot: '/ws', runtime: 'warm-agent', processScopeKey: 'win-1', executionContext: 'wsl:Ubuntu', reuseWarmProcess: true },
+      ports,
+    )
+    expect((await engine2.connect()).ok).toBe(true)
+    expect(reuseContexts).toEqual(['wsl:Ubuntu', 'wsl:Ubuntu'])
+    expect(killFns[0]).toHaveBeenCalledOnce()
+    expect(onColdStart).toHaveBeenCalledOnce()
+    expect(launchedContexts).toEqual(['win-1:wsl:Ubuntu', 'win-1:wsl:Ubuntu'])
+
+    await engine2.disconnect()
+    expect(killFns[1]).toHaveBeenCalledOnce()
+  })
 })

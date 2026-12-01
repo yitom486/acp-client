@@ -347,6 +347,9 @@ function toManagedProcess(handle: SpawnedAcpProcess): ManagedAgentProcess {
     get pid() {
       return handle.child.pid
     },
+    get executionContext() {
+      return handle.executionContext
+    },
     get profileTag() {
       return handle.profileTag
     },
@@ -371,6 +374,7 @@ export function createNodeProcessLauncher(): ProcessLauncherPort {
         runtime: request.runtime,
         cwd: request.cwd,
         scopeKey: request.scopeKey,
+        executionContext: request.executionContext,
         env: request.env as NodeJS.ProcessEnv | undefined,
         envRemove: request.envRemove,
         profileTag: request.profileTag,
@@ -382,6 +386,7 @@ export function createNodeProcessLauncher(): ProcessLauncherPort {
     tryReuse(request: ReuseAgentProcessRequest): ReuseAgentProcessResult {
       const res = tryReuseLiveAcpProcess(request.runtimeId, {
         scopeKey: request.scopeKey,
+        executionContext: request.executionContext,
         expectedTag: request.expectedTag,
         isBusy: request.isBusy ? (h) => request.isBusy!(toManagedProcess(h)) : undefined,
       })

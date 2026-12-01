@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { AcpMcpSessionRecovery, AcpMcpRecoveryCancelledError, type AcpMcpRecoveryEvent } from './mcp-session-recovery'
-import { McpConnectionHealth } from '../domain/transport/connection-health'
+import { McpConnectionHealth, McpDiscoveryTimeoutError } from '../domain/transport/connection-health'
 
 let manager: AcpMcpSessionRecovery
 let health: McpConnectionHealth
@@ -191,5 +191,56 @@ describe('AcpMcpSessionRecovery', () => {
     health.closed(client)
     await other.ensureReady(sessionId)
     expect(request).not.toHaveBeenCalled()
+  })
+
+  it('tracks activeClients, lastDiscoveredAt and rejects timed-out discovery with McpDiscoveryTimeoutError', async () => {
+    expect(health.activeClients).toBe(1)
+    expect(typeof health.lastDiscoveredAt).toBe('string')
+    const second = {}
+    health.discovered(second)
+    expect(health.activeClients).toBe(2)
+    health.closed(client)
+    expect(health.activeClients).toBe(1)
+    await expect(
+      health.waitForDiscovery(health.discoveries, new AbortController().signal, 20),
+    ).rejects.toBeInstanceOf(McpDiscoveryTimeoutError)
+  })
+
+  it('invokes onRestartProcess after discovery timeout and uses classifyError on restore attempts', async () => {
+    const restartClient = {}
+    const onRestartProcess = vi.fn(async ({ monitor }: { monitor: McpConnectionHealth }) => {
+      monitor.discovered(restartClient)
+    })
+    const classifyError = vi.fn(() => ({ kind: 'unsupported_meta' as const }))
+    const withColdRestart = new AcpMcpSessionRecovery({
+      request: vi.fn(async () => ({ sessionId })),
+      getCapabilities: () => ({ resume: true, load: false }),
+      isConnected: () => true,
+      classifyError,
+      onRestartProcess: onRestartProcess as never,
+      discoveryTimeoutMs: 25,
+      requestTimeoutMs: 100,
+    })
+    withColdRestart.register({ sessionId, cwd: '/workspace', mcpServers: servers, monitor: health })
+    health.closed(client)
+
+    await withColdRestart.ensureReady(sessionId)
+    expect(onRestartProcess).toHaveBeenCalledOnce()
+    await withColdRestart.ensureReady(sessionId)
+    expect(onRestartProcess).toHaveBeenCalledOnce()
+    expect(classifyError).not.toHaveBeenCalled()
+
+    const failing = new AcpMcpSessionRecovery({
+      request: vi.fn(async () => { throw new Error('vendor meta error') }),
+      getCapabilities: () => ({ resume: true, load: false }),
+      isConnected: () => true,
+      classifyError,
+      discoveryTimeoutMs: 25,
+      requestTimeoutMs: 100,
+    })
+    failing.register({ sessionId: 'err-sess', cwd: '/workspace', mcpServers: servers, sessionMeta: { custom: 'rules' }, monitor: health })
+    health.closed(restartClient)
+    await failing.ensureReady('err-sess').catch(() => undefined)
+    expect(classifyError).toHaveBeenCalled()
   })
 })

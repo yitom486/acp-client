@@ -74,6 +74,20 @@ export interface AgentRpcEndpoint {
   createActivityController(): SdkRequestActivityController
 }
 
+export interface TerminalCreateApprovalRequest {
+  sessionId: string
+  command: string
+  args?: string[]
+  cwd?: string
+  workspaceRoot: string
+  signal: AbortSignal
+}
+
+export interface TerminalCreateApprovalDecision {
+  allowed: boolean
+  reason?: string
+}
+
 export interface AgentTransportHandlers {
   getWorkspaceRoot: () => string | null
   onPermission: (payload: {
@@ -81,6 +95,9 @@ export interface AgentTransportHandlers {
     params: Record<string, unknown>
     signal: AbortSignal
   }) => Promise<AcpPermissionOutcome>
+  onBeforeTerminalCreate?: (
+    payload: TerminalCreateApprovalRequest,
+  ) => Promise<TerminalCreateApprovalDecision | void>
   onElicitation?: (payload: {
     sessionId?: string
     requestId?: string | number

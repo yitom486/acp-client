@@ -1,5 +1,6 @@
 import { requestSessionWithResources } from './session-open'
-import type { AcpMcpHealthMonitor } from '../domain/transport/connection-health'
+import { McpDiscoveryTimeoutError, type AcpMcpHealthMonitor } from '../domain/transport/connection-health'
+import type { RuntimeErrorClassifier } from '../ports'
 
 export class AcpMcpRecoveryCancelledError extends Error {}
 class RecoveryInvariantError extends Error {}
@@ -10,6 +11,15 @@ export interface AcpMcpRecoveryEvent {
   method?: string
 }
 
+export interface AcpMcpProcessRestartInput {
+  sessionId: string
+  cwd: string
+  mcpServers: unknown[]
+  sessionMeta?: Record<string, unknown>
+  monitor: AcpMcpHealthMonitor
+  signal: AbortSignal
+}
+
 export interface AcpMcpRecoveryOptions {
   request: AcpMcpRecoveryRequest
   getCapabilities: () => { resume: boolean; load: boolean }
@@ -17,6 +27,8 @@ export interface AcpMcpRecoveryOptions {
   isBusy?: (sessionId: string) => boolean
   onSuppressUpdates?: (suppress: boolean, sessionId?: string) => void
   onEvent?: (event: AcpMcpRecoveryEvent) => void
+  classifyError?: RuntimeErrorClassifier
+  onRestartProcess?: (input: AcpMcpProcessRestartInput) => Promise<void>
   discoveryTimeoutMs?: number
   requestTimeoutMs?: number
 }
@@ -114,6 +126,7 @@ export class AcpMcpSessionRecovery {
       suppressed = true
       this.suppressingSessionId = sessionId
       this.options.onSuppressUpdates?.(true, sessionId)
+      let sawDiscoveryTimeout = false
       for (const method of methods) {
         valid()
         const after = monitor.discoveries
@@ -123,6 +136,7 @@ export class AcpMcpSessionRecovery {
             method,
             { sessionId, cwd: binding.cwd, mcpServers: structuredClone(binding.mcpServers) },
             binding.sessionMeta ? structuredClone(binding.sessionMeta) : undefined,
+            this.options.classifyError,
           )
           valid()
           if (typeof opened.result.sessionId === 'string' && opened.result.sessionId !== sessionId) {
@@ -134,7 +148,9 @@ export class AcpMcpSessionRecovery {
           const timeoutMs = this.options.discoveryTimeoutMs ?? 10_000
           await this.bounded(
             (signal) => monitor.waitForDiscovery(after, signal, timeoutMs),
-            controller.signal, timeoutMs, 'Timed out waiting for the agent to rediscover MCP tools',
+            controller.signal,
+            timeoutMs,
+            () => new McpDiscoveryTimeoutError('Timed out waiting for the agent to rediscover MCP tools'),
           )
           valid()
           if (!monitor.hasDiscoveredClient) throw new Error('MCP transport closed again during recovery')
@@ -143,9 +159,25 @@ export class AcpMcpSessionRecovery {
           return
         } catch (error) {
           valid()
+          if (error instanceof McpDiscoveryTimeoutError) sawDiscoveryTimeout = true
           this.emit({ type: 'failed', sessionId, method })
           if (error instanceof RecoveryInvariantError) throw error
           if (method === methods.at(-1)) {
+            if (sawDiscoveryTimeout && this.options.onRestartProcess) {
+              await this.options.onRestartProcess({
+                sessionId,
+                cwd: binding.cwd,
+                mcpServers: structuredClone(binding.mcpServers),
+                sessionMeta: binding.sessionMeta ? structuredClone(binding.sessionMeta) : undefined,
+                monitor,
+                signal: controller.signal,
+              })
+              valid()
+              if (!monitor.hasDiscoveredClient) throw new Error('MCP transport closed again during recovery')
+              binding.disconnects = monitor.disconnects
+              this.emit({ type: 'discovered', sessionId, method: 'cold-restart' })
+              return
+            }
             throw new Error(`MCP recovery failed; reconnect the agent: ${error instanceof Error ? error.message : 'unknown error'}`)
           }
         }
@@ -164,11 +196,11 @@ export class AcpMcpSessionRecovery {
   private boundedRequest(method: string, params: unknown, signal: AbortSignal): Promise<unknown> {
     return this.bounded(
       (requestSignal) => this.options.request(method, params, requestSignal), signal,
-      this.options.requestTimeoutMs ?? 120_000, 'ACP MCP recovery request timed out',
+      this.options.requestTimeoutMs ?? 120_000, () => new Error('ACP MCP recovery request timed out'),
     )
   }
 
-  private bounded<T>(operation: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, timeoutMs: number, message: string): Promise<T> {
+  private bounded<T>(operation: (signal: AbortSignal) => Promise<T>, signal: AbortSignal, timeoutMs: number, createTimeoutError: () => Error): Promise<T> {
     return new Promise((resolve, reject) => {
       const controller = new AbortController()
       let settled = false
@@ -185,7 +217,7 @@ export class AcpMcpSessionRecovery {
       })
       const timer = setTimeout(() => finish(() => {
         controller.abort()
-        reject(new Error(message))
+        reject(createTimeoutError())
       }), timeoutMs)
       signal.addEventListener('abort', abort, { once: true })
       if (signal.aborted) { abort(); return }

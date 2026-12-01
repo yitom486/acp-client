@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { AcpClientEnginePorts } from '../application'
-import type { HostTerminalEnvOptions, ReadonlyRuntimeRegistryPort } from '../ports'
+import type { HostFsPort, HostTerminalEnvOptions, ReadonlyRuntimeRegistryPort } from '../ports'
 import { ACP_FS_MAX_READ_BYTES, createNodeHostFs } from '../adapters/driven/host/acp-fs'
 import { getDefaultAgentDataDir } from '../adapters/driven/host/acp-paths'
 import { createFsProxySettingsStore } from '../adapters/driven/host/acp-proxy-service'
@@ -28,6 +28,8 @@ export interface DefaultPortsOptions {
   runtimeRegistry?: ReadonlyRuntimeRegistryPort
   terminalOutputByteLimit?: number
   terminalEnv?: HostTerminalEnvOptions
+  hostFs?: HostFsPort
+  wrapFs?: (baseFs: HostFsPort) => HostFsPort
   overrides?: Partial<AcpClientEnginePorts>
 }
 
@@ -40,7 +42,8 @@ export function getDefaultRuntimeRegistry(): ReadonlyRuntimeRegistryPort {
  * Hexagonal Application Engine.
  */
 export function createDefaultAcpPorts(options?: DefaultPortsOptions): AcpClientEnginePorts {
-  const fs = createNodeHostFs()
+  const baseFs = createNodeHostFs()
+  const fs = options?.hostFs ?? (options?.wrapFs ? options.wrapFs(baseFs) : baseFs)
   const terminalByteLimit = options?.terminalOutputByteLimit ?? ACP_TERMINAL_DEFAULT_OUTPUT_BYTE_LIMIT
 
   const defaults: AcpClientEnginePorts = {

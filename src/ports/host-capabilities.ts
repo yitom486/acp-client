@@ -48,7 +48,7 @@ export interface CreateHostTerminalParams {
 }
 
 export interface HostTerminalPort {
-  create(params: CreateHostTerminalParams): { terminalId: string }
+  create(params: CreateHostTerminalParams): { terminalId: string } | Promise<{ terminalId: string }>
   getOutput(terminalId: string): HostTerminalOutputSnapshot
   waitForExit(terminalId: string): Promise<HostTerminalExitStatus>
   kill(terminalId: string): Record<string, never>

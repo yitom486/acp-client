@@ -4,6 +4,7 @@ import {
   type AcpClientEngineOptions,
   type AcpClientEnginePorts,
   type AcpCreateSessionOptions,
+  type AcpDisconnectOptions,
   type AcpPromptOptions,
 } from '../../../application'
 import { createDefaultAcpPorts } from '../../../bootstrap/default-ports'
@@ -23,17 +24,22 @@ import type { AcpSessionEventListener } from '../../../domain/session/session-ev
 import type {
   AcpRuntimePlugin,
   AgentInitializeResponse,
+  HostFsPort,
   HostTerminalEnvOptions,
   ReadonlyRuntimeRegistryPort,
 } from '../../../ports'
 
-export type { AcpClientCallbacks, AcpCreateSessionOptions, AcpPromptOptions }
+export type { AcpClientCallbacks, AcpCreateSessionOptions, AcpDisconnectOptions, AcpPromptOptions }
 
 export interface AcpClientOptions extends AcpClientEngineOptions {
   /** Optional isolated runtime registry (defaults to built-in 10 runtimes). */
   runtimeRegistry?: ReadonlyRuntimeRegistryPort
   /** Optional environment inheritance/filtering rules for ACP host terminals. */
   terminalEnv?: HostTerminalEnvOptions
+  /** Optional custom host filesystem port implementation. */
+  hostFs?: HostFsPort
+  /** Optional decorator around the default Node host filesystem port (ignored if `hostFs` is set). */
+  wrapFs?: (baseFs: HostFsPort) => HostFsPort
   /** Optional port overrides for custom host adapters or pure in-memory testing. */
   ports?: Partial<AcpClientEnginePorts>
 }
@@ -107,6 +113,8 @@ export class AcpClient {
       runtimeRegistry: options.runtimeRegistry,
       terminalOutputByteLimit: options.terminalOutputByteLimit,
       terminalEnv: options.terminalEnv,
+      hostFs: options.hostFs,
+      wrapFs: options.wrapFs,
       overrides: options.ports,
     })
     this.engine = new AcpClientEngine(options, ports)
@@ -226,7 +234,7 @@ export class AcpClient {
     return this.engine.setSessionMode(sessionId, modeId)
   }
 
-  disconnect(reason?: string): Promise<void> {
-    return this.engine.disconnect(reason)
+  disconnect(reason?: string, options?: AcpDisconnectOptions): Promise<void> {
+    return this.engine.disconnect(reason, options)
   }
 }

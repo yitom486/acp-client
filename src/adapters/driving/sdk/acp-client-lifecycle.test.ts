@@ -226,6 +226,8 @@ function createBlackboxClient(
       ? never
       : NonNullable<ConstructorParameters<typeof AcpClient>[0]['callbacks']>['onElicitationRequest']
     onElicitationComplete?: NonNullable<ConstructorParameters<typeof AcpClient>[0]['callbacks']>['onElicitationComplete']
+    onBeforeTerminalCreate?: NonNullable<ConstructorParameters<typeof AcpClient>[0]['callbacks']>['onBeforeTerminalCreate']
+    wrapFs?: ConstructorParameters<typeof AcpClient>[0]['wrapFs']
   },
 ) {
   return new AcpClient({
@@ -240,10 +242,12 @@ function createBlackboxClient(
       requiredEnvKeys: [],
     },
     hostCapabilities: opts?.hostCapabilities,
+    wrapFs: opts?.wrapFs,
     callbacks: {
       onSessionEvent: opts?.onSessionEvent,
       onElicitationRequest: opts?.onElicitationRequest,
       onElicitationComplete: opts?.onElicitationComplete,
+      onBeforeTerminalCreate: opts?.onBeforeTerminalCreate,
     },
   })
 }
@@ -622,6 +626,67 @@ describe('AcpClient black-box lifecycle, events, and host capabilities (real std
       expect(denied).toMatchObject({
         ok: true,
         value: { error: { code: -32601 } },
+      })
+    } finally {
+      await client.disconnect()
+      await rm(workspaceRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 150 }).catch(() => undefined)
+    }
+  })
+
+  it('enforces onBeforeTerminalCreate decisions and wrapFs host filesystem interception over stdio', async () => {
+    const workspaceRoot = await mkdtemp(join(tmpdir(), 'acp-bb-hooks-'))
+    const agentScript = join(workspaceRoot, 'agent.cjs')
+    const secretFile = join(workspaceRoot, 'secret.epub')
+    await writeFile(agentScript, MOCK_ACP_AGENT)
+    await writeFile(secretFile, 'binary-content')
+
+    let allowTerminal = false
+    const approvalCalls: string[] = []
+    const client = createBlackboxClient(workspaceRoot, agentScript, {
+      onBeforeTerminalCreate: async ({ command }) => {
+        approvalCalls.push(command)
+        return allowTerminal ? { allowed: true } : { allowed: false, reason: 'Host blocked command' }
+      },
+      wrapFs: (baseFs) => ({
+        ...baseFs,
+        async readTextFile(params) {
+          if (params.path.endsWith('.epub')) throw new Error('Blocked binary ebook path')
+          return baseFs.readTextFile(params)
+        },
+      }),
+    })
+
+    try {
+      expect((await client.connect()).ok).toBe(true)
+      const opened = await client.createSession()
+      expect(opened.ok).toBe(true)
+      if (!opened.ok) return
+
+      const deniedTerm = await client.requestAgent('fixture/terminal', { sessionId: opened.value.sessionId })
+      expect(deniedTerm).toMatchObject({
+        ok: true,
+        value: { error: { code: -32000, message: 'Host blocked command' } },
+      })
+
+      allowTerminal = true
+      const allowedTerm = await client.requestAgent('fixture/terminal', { sessionId: opened.value.sessionId })
+      expect(allowedTerm).toMatchObject({
+        ok: true,
+        value: { result: { terminalId: expect.any(String) } },
+      })
+      expect(approvalCalls).toHaveLength(2)
+
+      const probed = await client.requestAgent('fixture/probe_host_caps', {
+        path: secretFile,
+        sessionId: opened.value.sessionId,
+      })
+      expect(probed).toMatchObject({
+        ok: true,
+        value: [
+          { error: { code: -32000, message: 'Blocked binary ebook path' } },
+          { result: {} },
+          { result: { terminalId: expect.any(String) } },
+        ],
       })
     } finally {
       await client.disconnect()

@@ -4,7 +4,7 @@ import type { AgentInitializeResponse, AgentRpcEndpoint, AgentTransportConnectio
 import type { ClientConfiguration } from './client-configuration'
 import type { ClientResources } from './client-resources'
 import type { ClientSessions } from './client-sessions'
-import type { AcpClientEnginePorts } from './client-types'
+import type { AcpClientEnginePorts, AcpDisconnectOptions } from './client-types'
 import { clientError, rpcFailure } from './client-error'
 
 type ConnectionSessions = Pick<ClientSessions,
@@ -159,11 +159,12 @@ export class ClientConnection {
       stage = 'spawn'
       let reuseDegraded = false
       let reusedProcess: ManagedAgentProcess | null = null
-      if (profileTag) {
+      if (profileTag || this.config.reuseWarmProcess) {
         const reuse = this.ports.processLauncher.tryReuse({
           runtimeId: this.config.runtimeInfo.id,
           scopeKey: this.config.processScopeKey,
-          expectedTag: profileTag,
+          executionContext: this.config.executionContext,
+          expectedTag: profileTag ?? undefined,
           isBusy: (proc) => this.sessions.hasActivePrompts && this.processHandle === proc,
         })
         if (reuse.status === 'hit') {
@@ -178,12 +179,12 @@ export class ClientConnection {
         }
       }
 
-      const processHandle =
-        reusedProcess ??
+      const launchFresh = () =>
         this.ports.processLauncher.launch({
           runtime: effectiveRuntime,
           cwd: this.config.workspaceRoot,
           scopeKey: this.config.processScopeKey,
+          executionContext: this.config.executionContext,
           env: finalEnv,
           envRemove: spawnEnv.envRemove,
           profileTag,
@@ -196,67 +197,104 @@ export class ClientConnection {
             }
           },
         })
-      this.processHandle = processHandle
 
-      // 6. Connect ACP transport port
-      stage = 'connect'
-      this.connection = this.ports.transport.connect({
-        process: processHandle,
-        runtimeId: this.config.runtimeInfo.id,
-        clientInfo: this.config.clientInfo,
-        handlers: {
-          getWorkspaceRoot: () => this.config.workspaceRoot,
-          onPermission: (payload) => this.sessions.onPermission(payload),
-          onElicitation: (payload) => this.sessions.onElicitation(payload),
-          onElicitationComplete: (params) => {
-            if (connectGen === this.connectionGen) this.sessions.onElicitationComplete(params)
-          },
-          onSessionUpdate: (params) => {
-            if (connectGen === this.connectionGen) this.sessions.onUpdate(params)
-          },
-          onActivity: (sessionId) => this.sessions.touchSessionActivity(sessionId),
-          onPauseActivity: (sessionId) => this.sessions.pauseSessionActivity(sessionId),
-          maxReadBytes: this.config.maxReadBytes,
-          hostCapabilities: this.config.hostCapabilities,
-        },
-      })
-
-      // 7. ACP initialize handshake
-      stage = 'initialize'
-      const elicitationCap = this.config.hostCapabilities.elicitation
-      const elicitation =
-        elicitationCap.form || elicitationCap.url
-          ? {
-              ...(elicitationCap.form ? { form: {} } : {}),
-              ...(elicitationCap.url ? { url: {} } : {}),
-            }
-          : undefined
-      const initResp = await this.connection.endpoint.request<AgentInitializeResponse>(
-        'initialize',
-        {
-          protocolVersion: 1,
+      const connectAndInitialize = async (
+        processHandle: ManagedAgentProcess,
+      ): Promise<Result<{ status: AcpConnectionStatus; init: AgentInitializeResponse }, AppError>> => {
+        stage = 'connect'
+        this.connection = this.ports.transport.connect({
+          process: processHandle,
+          runtimeId: this.config.runtimeInfo.id,
           clientInfo: this.config.clientInfo,
-          clientCapabilities: {
-            fs: { readTextFile: this.config.hostCapabilities.readTextFile, writeTextFile: this.config.hostCapabilities.writeTextFile },
-            terminal: this.config.hostCapabilities.terminal,
-            session: {
-              configOptions: { boolean: {} },
+          handlers: {
+            getWorkspaceRoot: () => this.config.workspaceRoot,
+            onPermission: (payload) => this.sessions.onPermission(payload),
+            onBeforeTerminalCreate: this.config.callbacks.onBeforeTerminalCreate,
+            onElicitation: (payload) => this.sessions.onElicitation(payload),
+            onElicitationComplete: (params) => {
+              if (connectGen === this.connectionGen) this.sessions.onElicitationComplete(params)
             },
-            ...(elicitation ? { elicitation } : {}),
+            onSessionUpdate: (params) => {
+              if (connectGen === this.connectionGen) this.sessions.onUpdate(params)
+            },
+            onActivity: (sessionId) => this.sessions.touchSessionActivity(sessionId),
+            onPauseActivity: (sessionId) => this.sessions.pauseSessionActivity(sessionId),
+            maxReadBytes: this.config.maxReadBytes,
+            hostCapabilities: this.config.hostCapabilities,
           },
-        },
-        { timeoutMs: this.config.requestTimeoutMs },
-      )
+        })
 
-      if (connectGen !== this.connectionGen) {
-        return err(clientError(stage, 'CANCELLED', 'Connection changed during initialization'))
+        stage = 'initialize'
+        const elicitationCap = this.config.hostCapabilities.elicitation
+        const elicitation =
+          elicitationCap.form || elicitationCap.url
+            ? {
+                ...(elicitationCap.form ? { form: {} } : {}),
+                ...(elicitationCap.url ? { url: {} } : {}),
+              }
+            : undefined
+        const initResp = await this.connection.endpoint.request<AgentInitializeResponse>(
+          'initialize',
+          {
+            protocolVersion: 1,
+            clientInfo: this.config.clientInfo,
+            clientCapabilities: {
+              fs: { readTextFile: this.config.hostCapabilities.readTextFile, writeTextFile: this.config.hostCapabilities.writeTextFile },
+              terminal: this.config.hostCapabilities.terminal,
+              session: {
+                configOptions: { boolean: {} },
+              },
+              ...(elicitation ? { elicitation } : {}),
+            },
+          },
+          { timeoutMs: this.config.requestTimeoutMs },
+        )
+
+        if (connectGen !== this.connectionGen) {
+          return err(clientError(stage, 'CANCELLED', 'Connection changed during initialization'))
+        }
+        this.initResponse = initResp
+
+        this.resources.observeAgent(initResp, processHandle, reuseDegraded)
+
+        this.setStatus('connected')
+        return ok({ status: 'connected', init: initResp })
       }
-      this.initResponse = initResp
 
-      this.resources.observeAgent(initResp, processHandle, reuseDegraded)
-
-      this.setStatus('connected')
-      return ok({ status: 'connected', init: initResp })
+      const initialHandle = reusedProcess ?? launchFresh()
+      this.processHandle = initialHandle
+      try {
+        return await connectAndInitialize(initialHandle)
+      } catch (firstError) {
+        if (!reusedProcess || connectGen !== this.connectionGen || this.currentStatus !== 'connecting') {
+          throw firstError
+        }
+        try {
+          this.connection?.close()
+        } catch {
+          // ignore close errors on stale warm transport
+        } finally {
+          this.connection = null
+          this.initResponse = null
+        }
+        try {
+          if (reusedProcess.isAlive()) reusedProcess.kill()
+        } catch {
+          // ignore kill errors on stale warm process
+        }
+        this.processHandle = null
+        this.config.callbacks.onLog?.('warn', 'Warm process handshake failed; retrying once with a cold start', {
+          error: firstError instanceof Error ? firstError.message : String(firstError),
+        })
+        await this.config.plugin.spawn?.onColdStart?.()
+        if (connectGen !== this.connectionGen || this.currentStatus !== 'connecting') {
+          return err(clientError(stage, 'CANCELLED', 'Connection cancelled'))
+        }
+        stage = 'spawn'
+        const freshHandle = launchFresh()
+        this.processHandle = freshHandle
+        return await connectAndInitialize(freshHandle)
+      }
     } catch (e) {
       if (connectGen !== this.connectionGen) {
         return err(clientError(stage, 'CANCELLED', 'Connection superseded by a newer request'))
@@ -301,16 +339,16 @@ export class ClientConnection {
     return this.request('agent_request', method, params)
   }
 
-  disconnect(reason?: string): Promise<void> {
+  disconnect(reason?: string, options?: AcpDisconnectOptions): Promise<void> {
     if (this.disconnecting) return this.disconnecting
     ++this.connectionGen
-    this.disconnecting = Promise.resolve().then(() => this.teardown(reason)).finally(() => {
+    this.disconnecting = Promise.resolve().then(() => this.teardown(reason, options)).finally(() => {
       this.disconnecting = undefined
     })
     return this.disconnecting
   }
 
-  private async teardown(reason?: string): Promise<void> {
+  private async teardown(reason?: string, options?: AcpDisconnectOptions): Promise<void> {
     this.sessions.beginTeardown()
     this.setStatus('disconnected', reason)
     this.resources.clearReport()
@@ -341,7 +379,7 @@ export class ClientConnection {
 
     const proc = this.processHandle
     this.processHandle = null
-    if (proc && proc.isAlive()) {
+    if (!options?.keepProcessWarm && proc && proc.isAlive()) {
       try {
         proc.kill()
       } catch {

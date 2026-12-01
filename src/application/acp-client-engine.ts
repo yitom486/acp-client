@@ -6,7 +6,14 @@ import { resolveClientConfiguration } from './client-configuration'
 import { ClientConnection } from './client-connection'
 import { ClientResources } from './client-resources'
 import { ClientSessions } from './client-sessions'
-import type { AcpClientEngineOptions, AcpClientEnginePorts, AcpCreateSessionOptions, AcpPromptOptions, AcpSessionOpened } from './client-types'
+import type {
+  AcpClientEngineOptions,
+  AcpClientEnginePorts,
+  AcpCreateSessionOptions,
+  AcpDisconnectOptions,
+  AcpPromptOptions,
+  AcpSessionOpened,
+} from './client-types'
 
 export type * from './client-types'
 
@@ -135,7 +142,7 @@ export class AcpClientEngine {
     return this.sessions.setSessionMode(sessionId, modeId)
   }
 
-  disconnect(reason?: string): Promise<void> {
-    return this.connection.disconnect(reason)
+  disconnect(reason?: string, options?: AcpDisconnectOptions): Promise<void> {
+    return this.connection.disconnect(reason, options)
   }
 }

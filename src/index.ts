@@ -35,6 +35,7 @@ export { AcpSessionRestoreError } from './application/session-open'
 export {
   AcpMcpRecoveryCancelledError,
   AcpMcpSessionRecovery,
+  type AcpMcpProcessRestartInput,
   type AcpMcpRecoveryEvent,
   type AcpMcpRecoveryOptions,
   type AcpMcpSessionBinding,
@@ -45,14 +46,18 @@ export {
   SdkRequestTimeoutError,
   type AgentInitializeResponse,
   type SdkRequestTimeoutKind,
+  type TerminalCreateApprovalDecision,
+  type TerminalCreateApprovalRequest,
 } from './ports/transport'
 export type {
   AcpRuntimePlugin,
   ReadonlyRuntimeRegistryPort,
 } from './ports/runtime-plugin'
 export type {
+  HostFsPort,
   HostTerminalEnvOptions,
   HostTerminalEnvPolicy,
+  HostTerminalPort,
 } from './ports/host-capabilities'
 
 // ── Read-only Runtime Discovery Facade ──

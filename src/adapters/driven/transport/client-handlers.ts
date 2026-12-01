@@ -108,13 +108,40 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
     if (!workspaceRoot || !sessionId || !command) {
       throw toInvalidParams('terminal/create 需要 sessionId、command 与已连接工作区')
     }
+    const args = ctx.params.args ?? undefined
+    const cwd = ctx.params.cwd ?? undefined
+    if (deps.onBeforeTerminalCreate) {
+      const resumeActivity = deps.onPauseActivity?.(sessionId)
+      try {
+        const decision = await deps.onBeforeTerminalCreate({
+          sessionId,
+          command,
+          args,
+          cwd,
+          workspaceRoot,
+          signal: ctx.signal,
+        })
+        if (ctx.signal.aborted) {
+          throw new RequestError(-32000, 'Terminal request cancelled')
+        }
+        if (decision && !decision.allowed) {
+          throw new RequestError(-32000, decision.reason || 'Terminal execution denied')
+        }
+      } catch (error) {
+        if (error instanceof RequestError) throw error
+        throw toServerError(error, 'Terminal execution denied')
+      } finally {
+        resumeActivity?.()
+        deps.onActivity?.(sessionId)
+      }
+    }
     try {
-      return deps.terminals.create({
+      return await deps.terminals.create({
         sessionId,
         command,
-        args: ctx.params.args ?? undefined,
+        args,
         env: ctx.params.env ?? undefined,
-        cwd: ctx.params.cwd ?? undefined,
+        cwd,
         outputByteLimit: ctx.params.outputByteLimit ?? undefined,
         workspaceRoot,
       })

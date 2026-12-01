@@ -9,12 +9,18 @@ import type { AcpMcpHealthMonitor } from '../domain/transport/connection-health'
 import type {
   AcpRuntimePlugin, AgentTransportPort, HostPathsPort, ProcessLauncherPort,
   ProxySettingsStorePort, ReadonlyRuntimeRegistryPort, ResourceProvisionerPort,
+  TerminalCreateApprovalDecision, TerminalCreateApprovalRequest,
 } from '../ports'
+import type { AcpMcpProcessRestartInput } from './mcp-session-recovery'
 import type { ElicitationCallback } from './elicitation-coordinator'
 import type { PermissionCallback } from './permission-coordinator'
 
 export interface AcpClientCallbacks {
   onPermissionRequest?: PermissionCallback
+  onBeforeTerminalCreate?: (
+    payload: TerminalCreateApprovalRequest,
+  ) => Promise<TerminalCreateApprovalDecision | void>
+  onMcpColdRestart?: (input: AcpMcpProcessRestartInput) => Promise<void>
   onElicitationRequest?: ElicitationCallback
   onElicitationComplete?: (params: AcpElicitationCompleteNotification) => void
   onSessionUpdate?: (params: Record<string, unknown>) => void
@@ -51,10 +57,21 @@ export interface AcpSessionOpened {
   openReport: AcpSessionOpenReport
 }
 
+export interface AcpDisconnectOptions {
+  /** Keep a live agent process in the registry across disconnect for warm reuse. */
+  keepProcessWarm?: boolean
+}
+
 export interface AcpClientEngineOptions {
   /** Runtime id string, bare AcpRuntimeInfo, or a full self-contained AcpRuntimePlugin. */
   runtime?: string | AcpRuntimeInfo | AcpRuntimePlugin
   workspaceRoot: string
+  /** Stable host process isolation scope (e.g. window id) used for warm process reuse. */
+  processScopeKey?: string
+  /** Execution environment tag (e.g. 'native' or 'wsl:<distro>') matched during warm reuse. */
+  executionContext?: string
+  /** Reuse a matching live process from the launcher pool even without resource profile tags. */
+  reuseWarmProcess?: boolean
   clientInfo?: { name: string; version?: string }
   dataDir?: string
   proxy?: Partial<AcpProxySettings>

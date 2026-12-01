@@ -4,6 +4,7 @@ export interface ManagedAgentProcess {
   readonly id: string
   readonly runtimeId: string
   readonly pid?: number
+  readonly executionContext?: string
   readonly profileTag?: string | null
   bridgeVersion?: string
   isAlive(): boolean
@@ -16,6 +17,7 @@ export interface LaunchAgentProcessRequest {
   runtime: AcpRuntimeInfo
   cwd: string
   scopeKey?: string
+  executionContext?: string
   env?: Record<string, string | undefined>
   envRemove?: string[]
   profileTag?: string | null
@@ -26,6 +28,7 @@ export interface LaunchAgentProcessRequest {
 export interface ReuseAgentProcessRequest {
   runtimeId: string
   scopeKey?: string
+  executionContext?: string
   expectedTag?: string | null
   isBusy?: (process: ManagedAgentProcess) => boolean
 }

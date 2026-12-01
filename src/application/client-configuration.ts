@@ -70,7 +70,9 @@ export function resolveClientConfiguration(options: AcpClientEngineOptions, port
   const resourcesDir = options.resources?.directory ?? null
   const attachSkillsMcp = options.resources?.attachSkillsMcp !== false
   const callbacks = options.callbacks ?? {}
-  const processScopeKey = ports.generateScopeKey()
+  const processScopeKey = options.processScopeKey?.trim() || ports.generateScopeKey()
+  const executionContext = options.executionContext?.trim() || undefined
+  const reuseWarmProcess = options.reuseWarmProcess === true
   const runtime = options.runtime
   let plugin: AcpRuntimePlugin
   let runtimeInfo: AcpRuntimeInfo
@@ -129,6 +131,7 @@ export function resolveClientConfiguration(options: AcpClientEngineOptions, port
     workspaceRoot, hostCapabilities: resolvedHostCapabilities, clientInfo, dataDir, proxyOverride, extraEnv,
     requestTimeoutMs, promptIdleTimeoutMs, promptMaxDurationMs, quotaCacheTtlMs, maxReadBytes,
     configurationScope, resourcesDir, attachSkillsMcp, callbacks, processScopeKey,
+    executionContext, reuseWarmProcess,
     runtimeInfo, plugin, useDynamicCommandResolution, log,
   }
 }

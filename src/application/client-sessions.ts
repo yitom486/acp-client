@@ -84,6 +84,8 @@ export class ClientSessions {
           sessionId: event.sessionId,
           method: event.method,
         }),
+      classifyError: this.config.plugin.errors?.classifyError,
+      onRestartProcess: this.config.callbacks.onMcpColdRestart,
     })
   }
 

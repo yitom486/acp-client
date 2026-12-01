@@ -1,7 +1,16 @@
+export class McpDiscoveryTimeoutError extends Error {
+  constructor(message = 'Timed out waiting for the agent to rediscover MCP tools; reconnect the agent') {
+    super(message)
+    this.name = 'McpDiscoveryTimeoutError'
+  }
+}
+
 /** A host observation of MCP discovery/transport, independent of ACP and any UI. */
 export interface AcpMcpHealthMonitor {
   readonly discoveries: number
   readonly disconnects: number
+  readonly activeClients?: number
+  readonly lastDiscoveredAt?: string | null
   readonly hasDiscoveredClient: boolean
   waitForDiscovery(after: number, signal: AbortSignal, timeoutMs?: number): Promise<void>
 }
@@ -12,14 +21,18 @@ export class McpConnectionHealth implements AcpMcpHealthMonitor {
   private listeners = new Set<() => void>()
   private discoveryCount = 0
   private disconnectCount = 0
+  private lastDiscoveredAtValue: string | null = null
 
   get discoveries(): number { return this.discoveryCount }
   get disconnects(): number { return this.disconnectCount }
+  get activeClients(): number { return this.clients.size }
+  get lastDiscoveredAt(): string | null { return this.lastDiscoveredAtValue }
   get hasDiscoveredClient(): boolean { return this.clients.size > 0 }
 
   discovered(client: object): void {
     this.clients.add(client)
     ++this.discoveryCount
+    this.lastDiscoveredAtValue = new Date().toISOString()
     for (const listener of this.listeners) listener()
   }
 
@@ -44,7 +57,7 @@ export class McpConnectionHealth implements AcpMcpHealthMonitor {
       }
       const timer = setTimeout(() => {
         cleanup()
-        reject(new Error('Timed out waiting for the agent to rediscover MCP tools; reconnect the agent'))
+        reject(new McpDiscoveryTimeoutError())
       }, timeoutMs)
       this.listeners.add(check)
       signal.addEventListener('abort', abort, { once: true })

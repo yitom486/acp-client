@@ -11,7 +11,7 @@ import {
   resetDeepseekQuotaCache,
 } from './quota'
 
-const MISSING_CREDENTIALS = 'C:/__autumnflow_missing_credentials__.yaml'
+const MISSING_CREDENTIALS = 'C:/__acp_missing_credentials__.yaml'
 
 const BALANCE = {
   is_available: true,

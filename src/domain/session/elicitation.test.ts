@@ -11,7 +11,7 @@ describe('isAcpElicitationResponse', () => {
       isAcpElicitationResponse({
         action: 'accept',
         content: {
-          name: 'Montree',
+          name: 'ExampleHost',
           retries: 3,
           confirmed: true,
           tags: ['a', 'b'],

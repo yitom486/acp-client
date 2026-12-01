@@ -16,6 +16,16 @@ export interface HostFsPort {
   }): Promise<Record<string, never>>
 }
 
+export type HostTerminalEnvPolicy = 'inherit' | 'minimal'
+
+export interface HostTerminalEnvOptions {
+  /** 'inherit' (default) inherits host process.env; 'minimal' keeps only baseline OS/shell vars + allowedEnvKeys. */
+  policy?: HostTerminalEnvPolicy
+  allowedEnvKeys?: readonly string[]
+  blockedEnvKeys?: readonly string[]
+  envFilter?: (key: string, value: string | undefined) => boolean
+}
+
 export interface HostTerminalExitStatus {
   exitCode?: number | null
   signal?: string | null

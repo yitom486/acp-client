@@ -4,7 +4,7 @@ import { parseAcpConfigOptions } from './config-options'
 export type AcpPromptStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
 export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
 
-type SessionUpdateEvent = { sessionId: string; raw: Record<string, unknown> } & (
+type SessionUpdateEvent = { sessionId: string; raw: Record<string, unknown>; isReplay?: boolean } & (
   | { type: 'message_delta'; role: 'user' | 'agent' | 'thought'; content: Record<string, unknown>; text?: string }
   | { type: 'tool_call'; toolCallId: string; phase: 'created' | 'updated'; status?: AcpToolCallStatus; title?: string }
   | { type: 'config_options'; options: AcpConfigOption[] }
@@ -22,12 +22,17 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
   return value as Record<string, unknown>
 }
 
-export function normalizeSessionUpdate(raw: Record<string, unknown>): AcpSessionEvent | undefined {
+export function normalizeSessionUpdate(
+  raw: Record<string, unknown>,
+  options?: { isReplay?: boolean },
+): AcpSessionEvent | undefined {
   const { sessionId } = raw
   const update = asRecord(raw.update)
   const updateType = update?.sessionUpdate
   if (typeof sessionId !== 'string' || typeof updateType !== 'string') return undefined
-  const base = { sessionId, raw }
+  const base = options?.isReplay
+    ? { sessionId, raw, isReplay: true as const }
+    : { sessionId, raw }
   const role = updateType === 'agent_message_chunk' ? 'agent'
     : updateType === 'user_message_chunk' ? 'user'
     : updateType === 'agent_thought_chunk' ? 'thought' : undefined

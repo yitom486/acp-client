@@ -426,4 +426,465 @@ describe('AcpClientEngine (pure in-memory hexagonal core test — zero OS proces
     expect((await run(true))?._meta).toEqual({ customResources: { dir: '/memory/resources' } })
     expect((await run(false))?._meta).toBeUndefined()
   })
+
+  it('delegates error classification to plugin.errors.classifyError and returns INVALID_STATE when connect overlaps', async () => {
+    const plugin: AcpRuntimePlugin = {
+      id: 'vendor-err-agent',
+      manifest: {
+        id: 'vendor-err-agent',
+        name: 'Vendor Err Agent',
+        description: 'Error classification test',
+        command: 'vendor-err',
+        args: [],
+        requiredEnvKeys: [],
+      },
+      auth: { probeAuth: emptyAcpAuthPreflight },
+      errors: {
+        classifyError: (error, ctx) => {
+          const msg = error instanceof Error ? error.message : String(error)
+          if (msg.includes('vault sealed')) {
+            return { kind: 'auth_required', code: 'UNAUTHORIZED', nextAction: 'authenticate' }
+          }
+          if (ctx.stage === 'prompt' && msg.includes('quota exhausted')) {
+            return { kind: 'rate_limited', code: 'FORBIDDEN', nextAction: 'check_runtime' }
+          }
+          return undefined
+        },
+      },
+    }
+
+    let resolvePrompt!: (value: unknown) => void
+    const engine = new AcpClientEngine(
+      { runtime: plugin, workspaceRoot: '/memory/workspace' },
+      {
+        runtimeRegistry: createFakeRegistry(plugin),
+        processLauncher: {
+          launch: () => ({ id: 'p', runtimeId: plugin.id, pid: 1, isAlive: () => true, kill: () => undefined }),
+          tryReuse: () => ({ status: 'miss' }),
+        },
+        transport: {
+          connect: () => ({
+            endpoint: {
+              async request<T = unknown>(method: string): Promise<T> {
+                if (method === 'initialize') {
+                  return { protocolVersion: 1, authMethods: [], agentInfo: { name: plugin.id, version: '1.0.0' } } as T
+                }
+                if (method === 'session/new') throw new Error('vault sealed by vendor')
+                throw new Error(`Unexpected RPC: ${method}`)
+              },
+              requestWithActivity: <T = unknown>() =>
+                new Promise<T>((resolve) => {
+                  resolvePrompt = (v) => resolve(v as T)
+                }),
+              notify: async () => undefined,
+              closeSessions: async () => [],
+              createActivityController: () => ({ touch: () => undefined, pause: () => () => undefined }),
+            },
+            close: () => undefined,
+          }),
+        },
+        proxyStore: {
+          read: async () => ({ enabled: false, host: '127.0.0.1', port: 7897 }),
+          save: async (s) => ok(s),
+          buildSpawnEnv: () => ({ env: {}, envRemove: [] }),
+        },
+        paths: { getDefaultDataDir: () => '/memory/acp-client' },
+        resources: {
+          isAbsolutePath: (p) => p.startsWith('/'),
+          readResourcesDir: () => ({ directoryReadable: false, rules: null, skills: [], warnings: [] }),
+          readRulesText: () => null,
+          digestResources: () => null,
+          createSessionConfigHome: async () => {
+            throw new Error('unused')
+          },
+          buildSkillsMcpServer: () => null,
+        },
+        defaultClientVersion: '0.2.2-test',
+        defaultMaxReadBytes: 1024,
+        generateScopeKey: () => 'err-scope',
+      },
+    )
+
+    // Overlapping connect while connecting returns INVALID_STATE
+    const connecting = engine.connect()
+    const overlapping = await engine.connect()
+    expect(overlapping).toMatchObject({ ok: false, error: { code: 'INVALID_STATE', nextAction: 'wait' } })
+    expect((await connecting).ok).toBe(true)
+
+    // Plugin classifyError maps vendor auth message on createSession
+    expect(await engine.createSession()).toMatchObject({
+      ok: false,
+      error: { code: 'UNAUTHORIZED', stage: 'open_session', nextAction: 'authenticate' },
+    })
+
+    // Plugin classifyError maps vendor prompt failure
+    const failingPromptEngine = new AcpClientEngine(
+      { runtime: plugin, workspaceRoot: '/memory/workspace' },
+      {
+        runtimeRegistry: createFakeRegistry(plugin),
+        processLauncher: {
+          launch: () => ({ id: 'p2', runtimeId: plugin.id, pid: 2, isAlive: () => true, kill: () => undefined }),
+          tryReuse: () => ({ status: 'miss' }),
+        },
+        transport: {
+          connect: () => ({
+            endpoint: {
+              async request<T = unknown>(method: string): Promise<T> {
+                if (method === 'initialize') {
+                  return { protocolVersion: 1, authMethods: [], agentInfo: { name: plugin.id, version: '1.0.0' } } as T
+                }
+                if (method === 'session/new') return { sessionId: 's-ok' } as T
+                throw new Error(`Unexpected RPC: ${method}`)
+              },
+              requestWithActivity: async () => {
+                throw new Error('quota exhausted for model')
+              },
+              notify: async () => undefined,
+              closeSessions: async () => [],
+              createActivityController: () => ({ touch: () => undefined, pause: () => () => undefined }),
+            },
+            close: () => undefined,
+          }),
+        },
+        proxyStore: {
+          read: async () => ({ enabled: false, host: '127.0.0.1', port: 7897 }),
+          save: async (s) => ok(s),
+          buildSpawnEnv: () => ({ env: {}, envRemove: [] }),
+        },
+        paths: { getDefaultDataDir: () => '/memory/acp-client' },
+        resources: {
+          isAbsolutePath: (p) => p.startsWith('/'),
+          readResourcesDir: () => ({ directoryReadable: false, rules: null, skills: [], warnings: [] }),
+          readRulesText: () => null,
+          digestResources: () => null,
+          createSessionConfigHome: async () => {
+            throw new Error('unused')
+          },
+          buildSkillsMcpServer: () => null,
+        },
+        defaultClientVersion: '0.2.2-test',
+        defaultMaxReadBytes: 1024,
+        generateScopeKey: () => 'err-scope-2',
+      },
+    )
+    expect((await failingPromptEngine.connect()).ok).toBe(true)
+    expect((await failingPromptEngine.createSession()).ok).toBe(true)
+    expect(await failingPromptEngine.promptSession('s-ok', 'hi')).toMatchObject({
+      ok: false,
+      error: { code: 'FORBIDDEN', stage: 'prompt', nextAction: 'check_runtime' },
+    })
+
+    // In-flight prompt blocks reconnect with INVALID_STATE
+    const activeEngine = new AcpClientEngine(
+      { runtime: plugin, workspaceRoot: '/memory/workspace' },
+      {
+        runtimeRegistry: createFakeRegistry(plugin),
+        processLauncher: {
+          launch: () => ({ id: 'p3', runtimeId: plugin.id, pid: 3, isAlive: () => true, kill: () => undefined }),
+          tryReuse: () => ({ status: 'miss' }),
+        },
+        transport: {
+          connect: () => ({
+            endpoint: {
+              async request<T = unknown>(method: string): Promise<T> {
+                if (method === 'initialize') {
+                  return { protocolVersion: 1, authMethods: [], agentInfo: { name: plugin.id, version: '1.0.0' } } as T
+                }
+                if (method === 'session/new') return { sessionId: 's-busy' } as T
+                throw new Error(`Unexpected RPC: ${method}`)
+              },
+              requestWithActivity: <T = unknown>() =>
+                new Promise<T>((resolve) => {
+                  resolvePrompt = (v) => resolve(v as T)
+                }),
+              notify: async () => undefined,
+              closeSessions: async () => [],
+              createActivityController: () => ({ touch: () => undefined, pause: () => () => undefined }),
+            },
+            close: () => undefined,
+          }),
+        },
+        proxyStore: {
+          read: async () => ({ enabled: false, host: '127.0.0.1', port: 7897 }),
+          save: async (s) => ok(s),
+          buildSpawnEnv: () => ({ env: {}, envRemove: [] }),
+        },
+        paths: { getDefaultDataDir: () => '/memory/acp-client' },
+        resources: {
+          isAbsolutePath: (p) => p.startsWith('/'),
+          readResourcesDir: () => ({ directoryReadable: false, rules: null, skills: [], warnings: [] }),
+          readRulesText: () => null,
+          digestResources: () => null,
+          createSessionConfigHome: async () => {
+            throw new Error('unused')
+          },
+          buildSkillsMcpServer: () => null,
+        },
+        defaultClientVersion: '0.2.2-test',
+        defaultMaxReadBytes: 1024,
+        generateScopeKey: () => 'err-scope-3',
+      },
+    )
+    expect((await activeEngine.connect()).ok).toBe(true)
+    expect((await activeEngine.createSession()).ok).toBe(true)
+    const inflight = activeEngine.promptSession('s-busy', 'working')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(await activeEngine.connect()).toMatchObject({ ok: false, error: { code: 'INVALID_STATE', nextAction: 'wait' } })
+    resolvePrompt({ stopReason: 'end_turn' })
+    expect((await inflight).ok).toBe(true)
+
+    await engine.disconnect()
+    await failingPromptEngine.disconnect()
+    await activeEngine.disconnect()
+  })
+
+  it('isolates per-session replay tagging, replay suppression, and MCP recovery suppression across concurrent sessions', async () => {
+    const { McpConnectionHealth } = await import('../domain/transport/connection-health')
+    const plugin: AcpRuntimePlugin = {
+      id: 'multi-sess-agent',
+      manifest: {
+        id: 'multi-sess-agent',
+        name: 'Multi Session Agent',
+        description: 'Concurrent session event isolation test',
+        command: 'multi-sess',
+        args: [],
+        requiredEnvKeys: [],
+      },
+      auth: { probeAuth: emptyAcpAuthPreflight },
+    }
+
+    let handlers: AgentTransportHandlers | undefined
+    const health = new McpConnectionHealth()
+    const mcpConn = {}
+    let newSeq = 0
+    let resumeGate: PromiseWithResolvers<void> | undefined
+
+    const engine = new AcpClientEngine(
+      { runtime: plugin, workspaceRoot: '/memory/workspace' },
+      {
+        runtimeRegistry: createFakeRegistry(plugin),
+        processLauncher: {
+          launch: () => ({ id: 'p-multi', runtimeId: plugin.id, pid: 55, isAlive: () => true, kill: () => undefined }),
+          tryReuse: () => ({ status: 'miss' }),
+        },
+        transport: {
+          connect: ({ handlers: h }) => {
+            handlers = h
+            return {
+              endpoint: {
+                async request<T = unknown>(method: string, params?: unknown): Promise<T> {
+                  const p = (params ?? {}) as Record<string, unknown>
+                  if (method === 'initialize') {
+                    return {
+                      protocolVersion: 1,
+                      authMethods: [],
+                      agentCapabilities: {
+                        loadSession: true,
+                        sessionCapabilities: { resume: {} },
+                      },
+                    } as T
+                  }
+                  if (method === 'session/new') {
+                    newSeq += 1
+                    return { sessionId: `sess-${newSeq}` } as T
+                  }
+                  if (method === 'session/resume') {
+                    if (p.sessionId === 'sess-A') {
+                      if (resumeGate) {
+                        handlers?.onSessionUpdate({
+                          sessionId: 'sess-A',
+                          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'suppressed-A-recovery' } },
+                        })
+                        handlers?.onSessionUpdate({
+                          sessionId: 'sess-B',
+                          update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'live-B-during-A-recovery' } },
+                        })
+                        await resumeGate.promise
+                        health.discovered({})
+                        return { sessionId: 'sess-A' } as T
+                      }
+                    }
+                    throw new Error('resume not cached')
+                  }
+                  if (method === 'session/load') {
+                    const sid = String(p.sessionId)
+                    // Historical replay for restoring session + concurrent live update for sess-A
+                    handlers?.onSessionUpdate({
+                      sessionId: sid,
+                      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `history-${sid}` } },
+                    })
+                    handlers?.onSessionUpdate({
+                      sessionId: 'sess-A',
+                      update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: `live-A-during-${sid}` } },
+                    })
+                    return { sessionId: sid } as T
+                  }
+                  throw new Error(`Unexpected RPC: ${method}`)
+                },
+                async requestWithActivity<T = unknown>(): Promise<T> {
+                  return { stopReason: 'end_turn' } as T
+                },
+                notify: async () => undefined,
+                closeSessions: async () => [],
+                createActivityController: () => ({ touch: () => undefined, pause: () => () => undefined }),
+              },
+              close: () => undefined,
+            }
+          },
+        },
+        proxyStore: {
+          read: async () => ({ enabled: false, host: '127.0.0.1', port: 7897 }),
+          save: async (s) => ok(s),
+          buildSpawnEnv: () => ({ env: {}, envRemove: [] }),
+        },
+        paths: { getDefaultDataDir: () => '/memory/acp-client' },
+        resources: {
+          isAbsolutePath: (p) => p.startsWith('/'),
+          readResourcesDir: () => ({ directoryReadable: false, rules: null, skills: [], warnings: [] }),
+          readRulesText: () => null,
+          digestResources: () => null,
+          createSessionConfigHome: async () => {
+            throw new Error('unused')
+          },
+          buildSkillsMcpServer: () => null,
+        },
+        defaultClientVersion: '0.2.2-test',
+        defaultMaxReadBytes: 1024,
+        generateScopeKey: () => 'multi-scope',
+      },
+    )
+
+    expect((await engine.connect()).ok).toBe(true)
+
+    const eventsA: Array<{ text?: string; isReplay?: boolean; hasReplayKey: boolean }> = []
+    const eventsB: Array<{ text?: string; isReplay?: boolean }> = []
+    const eventsC: Array<{ text?: string; isReplay?: boolean }> = []
+    engine.subscribeSession('sess-A', (e) => {
+      if (e.type === 'message_delta') {
+        eventsA.push({ text: e.text, isReplay: e.isReplay, hasReplayKey: 'isReplay' in e })
+      }
+    })
+    engine.subscribeSession('sess-B', (e) => {
+      if (e.type === 'message_delta') eventsB.push({ text: e.text, isReplay: e.isReplay })
+    })
+    engine.subscribeSession('sess-C', (e) => {
+      if (e.type === 'message_delta') eventsC.push({ text: e.text, isReplay: e.isReplay })
+    })
+
+    // Open sess-A via load and register MCP health on it
+    expect((await engine.createSession({
+      resumeSessionId: 'sess-A',
+      mcpServers: [{ name: 'host-mcp', command: 'srv', args: [], env: [] }],
+      mcpHealth: health,
+    })).ok).toBe(true)
+    health.discovered(mcpConn)
+    eventsA.length = 0
+
+    // 1. sess-B loads with default suppressReplayUpdates=false -> sess-B gets isReplay: true; live sess-A has no isReplay
+    expect((await engine.createSession({ resumeSessionId: 'sess-B' })).ok).toBe(true)
+    expect(eventsB).toEqual([{ text: 'history-sess-B', isReplay: true }])
+    expect(eventsA).toEqual([{ text: 'live-A-during-sess-B', isReplay: undefined, hasReplayKey: false }])
+
+    // 2. sess-C loads with suppressReplayUpdates=true -> sess-C drops replay; live sess-A continues undisturbed
+    eventsA.length = 0
+    expect((await engine.createSession({ resumeSessionId: 'sess-C', suppressReplayUpdates: true })).ok).toBe(true)
+    expect(eventsC).toEqual([])
+    expect(eventsA).toEqual([{ text: 'live-A-during-sess-C', isReplay: undefined, hasReplayKey: false }])
+
+    // 3. During MCP recovery of sess-A, sess-A updates are suppressed while sess-B updates still pass through
+    eventsA.length = 0
+    eventsB.length = 0
+    resumeGate = Promise.withResolvers<void>()
+    health.closed(mcpConn)
+    const promptPromise = engine.promptSession('sess-A', 'hello')
+    await new Promise((r) => setTimeout(r, 10))
+    resumeGate.resolve()
+    expect((await promptPromise).ok).toBe(true)
+    expect(eventsA).toEqual([])
+    expect(eventsB).toEqual([{ text: 'live-B-during-A-recovery', isReplay: undefined }])
+
+    await engine.disconnect()
+  })
+
+  it('preserves overridden manifest command/args when a caller clones a registered plugin', async () => {
+    const resolveCommand = vi.fn(() => ({ command: '/default/cli', args: ['acp'] }))
+    const registeredPlugin: AcpRuntimePlugin = {
+      id: 'registered-agent',
+      manifest: {
+        id: 'registered-agent',
+        name: 'Registered Agent',
+        description: 'Registered plugin with dynamic resolver',
+        command: 'registered-agent',
+        args: ['acp'],
+        requiredEnvKeys: [],
+      },
+      auth: { probeAuth: emptyAcpAuthPreflight },
+      spawn: { resolveCommand },
+    }
+    const overriddenPlugin: AcpRuntimePlugin = {
+      ...registeredPlugin,
+      manifest: {
+        ...registeredPlugin.manifest,
+        command: '/custom/bin/agent',
+        args: ['acp', '--process-per-session'],
+      },
+    }
+
+    let launchedCommand = ''
+    let launchedArgs: string[] = []
+    const engine = new AcpClientEngine(
+      { runtime: overriddenPlugin, workspaceRoot: '/memory/workspace' },
+      {
+        runtimeRegistry: createFakeRegistry(registeredPlugin),
+        processLauncher: {
+          launch: ({ runtime }) => {
+            launchedCommand = runtime.command
+            launchedArgs = runtime.args
+            return { id: 'p-ov', runtimeId: runtime.id, pid: 77, isAlive: () => true, kill: () => undefined }
+          },
+          tryReuse: () => ({ status: 'miss' }),
+        },
+        transport: {
+          connect: () => ({
+            endpoint: {
+              async request<T = unknown>(method: string): Promise<T> {
+                if (method === 'initialize') return { protocolVersion: 1, authMethods: [] } as T
+                throw new Error(`Unexpected RPC: ${method}`)
+              },
+              requestWithActivity: async <T = unknown>() => ({} as T),
+              notify: async () => undefined,
+              closeSessions: async () => [],
+              createActivityController: () => ({ touch: () => undefined, pause: () => () => undefined }),
+            },
+            close: () => undefined,
+          }),
+        },
+        proxyStore: {
+          read: async () => ({ enabled: false, host: '127.0.0.1', port: 7897 }),
+          save: async (s) => ok(s),
+          buildSpawnEnv: () => ({ env: {}, envRemove: [] }),
+        },
+        paths: { getDefaultDataDir: () => '/memory/acp-client' },
+        resources: {
+          isAbsolutePath: (p) => p.startsWith('/'),
+          readResourcesDir: () => ({ directoryReadable: false, rules: null, skills: [], warnings: [] }),
+          readRulesText: () => null,
+          digestResources: () => null,
+          createSessionConfigHome: async () => {
+            throw new Error('unused')
+          },
+          buildSkillsMcpServer: () => null,
+        },
+        defaultClientVersion: '0.2.2-test',
+        defaultMaxReadBytes: 1024,
+        generateScopeKey: () => 'override-scope',
+      },
+    )
+
+    expect((await engine.connect()).ok).toBe(true)
+    expect(resolveCommand).not.toHaveBeenCalled()
+    expect(launchedCommand).toBe('/custom/bin/agent')
+    expect(launchedArgs).toEqual(['acp', '--process-per-session'])
+    await engine.disconnect()
+  })
 })

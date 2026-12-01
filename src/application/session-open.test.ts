@@ -98,7 +98,7 @@ function setupSdkRequest(handlers: {
     if (!handlers.onNew) throw RequestError.methodNotFound('session/new')
     return handlers.onNew() as never
   })
-  const appClient = client({ name: 'inkdown-test' })
+  const appClient = client({ name: 'acp-test' })
   const clientConn = appClient.connect(appAgent)
   liveConnections.push(clientConn)
   return {
@@ -241,7 +241,7 @@ describe('restoreOrCreateAcpSession（SDK 内存对接）', () => {
       seen.push(ctx.params)
       return {}
     })
-    const appClient = client({ name: 'inkdown-test' })
+    const appClient = client({ name: 'acp-test' })
     const clientConn = appClient.connect(appAgent)
     liveConnections.push(clientConn)
 
@@ -276,7 +276,7 @@ describe('restoreOrCreateAcpSession（SDK 内存对接）', () => {
       resumeSessionId: null,
       resumeSupported: false,
       loadSupported: false,
-      mcpServers: [{ type: 'http', name: 'inkdown', url: 'http://x' }],
+      mcpServers: [{ type: 'http', name: 'host-mcp', url: 'http://x' }],
       retryDelayMs: 0,
       log: () => undefined,
     })
@@ -285,7 +285,7 @@ describe('restoreOrCreateAcpSession（SDK 内存对接）', () => {
     expect(result.sessionId).toBe('n2')
     expect(result.restoreMethod).toBe('new')
     expect(calls).toBe(2)
-    expect(seen[1]).toMatchObject({ mcpServers: [{ name: 'inkdown' }] })
+    expect(seen[1]).toMatchObject({ mcpServers: [{ name: 'host-mcp' }] })
   })
 
   it('session/new 保留 MCP 重试仍失败时返回原错', async () => {
@@ -305,7 +305,7 @@ describe('restoreOrCreateAcpSession（SDK 内存对接）', () => {
         resumeSessionId: null,
         resumeSupported: false,
         loadSupported: false,
-        mcpServers: [{ type: 'http', name: 'inkdown', url: 'http://x' }],
+        mcpServers: [{ type: 'http', name: 'host-mcp', url: 'http://x' }],
         retryDelayMs: 0,
         log: () => undefined,
       }),
@@ -339,7 +339,7 @@ describe('restoreOrCreateAcpSession（SDK 内存对接）', () => {
       resumeSessionId: 'old-1',
       resumeSupported: true,
       loadSupported: true,
-      mcpServers: [{ type: 'http', name: 'inkdown', url: 'http://x', headers: [] }],
+      mcpServers: [{ type: 'http', name: 'host-mcp', url: 'http://x', headers: [] }],
       retryDelayMs: 0,
       log: () => undefined,
     })
@@ -347,7 +347,7 @@ describe('restoreOrCreateAcpSession（SDK 内存对接）', () => {
     expect(result.sessionId).toBe('recovered')
     expect(result.restoreMethod).toBe('new')
     expect(newCalls).toBe(2)
-    expect(seenNewParams[1]).toMatchObject({ mcpServers: [{ name: 'inkdown' }] })
+    expect(seenNewParams[1]).toMatchObject({ mcpServers: [{ name: 'host-mcp' }] })
   })
 
   it('顶层 models 方言合成 model 选项（恢复建新路径）', async () => {
@@ -498,4 +498,82 @@ it('requires the original session in restore-only mode and never sends session/n
     ],
   })
   expect(methods).toEqual(['session/resume', 'session/load'])
+})
+
+describe('plugin classifyError hook in session-open', () => {
+  it('stops restore/fallback immediately on vendor auth_required error', async () => {
+    const calls: string[] = []
+    await expect(
+      restoreOrCreateAcpSession({
+        cwd: '/work',
+        resumeSessionId: 'old-1',
+        resumeSupported: true,
+        loadSupported: true,
+        retryDelayMs: 0,
+        classifyError: (error, ctx) =>
+          ctx.method === 'session/resume' && String(error).includes('token vault locked')
+            ? { kind: 'auth_required' }
+            : undefined,
+        request: async (method) => {
+          calls.push(method)
+          throw new Error('token vault locked')
+        },
+        log: () => undefined,
+      }),
+    ).rejects.toThrow('token vault locked')
+    expect(calls).toEqual(['session/resume'])
+  })
+
+  it('retries vendor transient error and falls back cleanly on unsupported_meta preserving MCP', async () => {
+    let resumeTries = 0
+    const seenParams: Array<{ method: string; params: Record<string, unknown> }> = []
+    const result = await restoreOrCreateAcpSession({
+      cwd: '/work',
+      resumeSessionId: 'old-1',
+      resumeSupported: true,
+      loadSupported: false,
+      retryDelayMs: 0,
+      mcpServers: [{ name: 'caller-mcp' }],
+      sessionMeta: { customFlag: true },
+      classifyError: (error) => {
+        const msg = error instanceof Error ? error.message : String(error)
+        if (msg.includes('vendor-busy')) return { kind: 'transient', retryable: true }
+        if (msg.includes('vendor-rejects-meta')) return { kind: 'unsupported_meta' }
+        return undefined
+      },
+      request: async (method, params) => {
+        const record = params as Record<string, unknown>
+        seenParams.push({ method, params: record })
+        if (method === 'session/resume') {
+          resumeTries += 1
+          throw new Error('vendor-busy')
+        }
+        if (record._meta) {
+          throw new Error('vendor-rejects-meta')
+        }
+        return { sessionId: 'new-1' }
+      },
+      log: () => undefined,
+    })
+    expect(resumeTries).toBe(2)
+    expect(result.sessionId).toBe('new-1')
+    expect(result.nativeSessionAccepted).toBe(false)
+    expect(result.mcpServersAccepted).toBe(true)
+    expect(seenParams.at(-1)?.params.mcpServers).toEqual([{ name: 'caller-mcp' }])
+  })
+
+  it('ignores throwing classifiers and falls back to default heuristics', async () => {
+    const result = await restoreOrCreateAcpSession({
+      cwd: '/work',
+      resumeSessionId: null,
+      resumeSupported: false,
+      loadSupported: false,
+      classifyError: () => {
+        throw new Error('broken classifier')
+      },
+      request: async () => ({ sessionId: 'ok-1' }),
+      log: () => undefined,
+    })
+    expect(result.sessionId).toBe('ok-1')
+  })
 })

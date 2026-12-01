@@ -3,10 +3,10 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import {
+  ACP_CUSTOM_PROVIDER_API_KEY_ENV,
+  ACP_CUSTOM_PROVIDER_ID,
   buildCustomProviderConfigToml,
   buildCustomProviderSpawnEnv,
-  INKDOWN_PROVIDER_API_KEY_ENV,
-  INKDOWN_PROVIDER_ID,
 } from './codex-provider-home'
 import { codexRuntimePlugin, provisionCustomProviderCodexHome } from './index'
 
@@ -95,7 +95,7 @@ describe('provisionCustomProviderCodexHome 手术合并', () => {
       home,
     )
     expect(ok).toBe(true)
-    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toContain('model_provider = "inkdown-custom"')
+    expect(readFileSync(join(home, 'config.toml'), 'utf8')).toContain(`model_provider = "${ACP_CUSTOM_PROVIDER_ID}"`)
   })
 })
 
@@ -107,12 +107,12 @@ describe('buildCustomProviderConfigToml', () => {
       model: 'deepseek-chat',
       wireApi: 'chat',
     })
-    expect(toml).toContain('model_provider = "inkdown-custom"')
+    expect(toml).toContain(`model_provider = "${ACP_CUSTOM_PROVIDER_ID}"`)
     expect(toml).toContain('model = "deepseek-chat"')
-    expect(toml).toContain(`[model_providers.${INKDOWN_PROVIDER_ID}]`)
+    expect(toml).toContain(`[model_providers.${ACP_CUSTOM_PROVIDER_ID}]`)
     expect(toml).toContain('name = "DeepSeek"')
     expect(toml).toContain('base_url = "https://api.deepseek.com"')
-    expect(toml).toContain(`env_key = "${INKDOWN_PROVIDER_API_KEY_ENV}"`)
+    expect(toml).toContain(`env_key = "${ACP_CUSTOM_PROVIDER_API_KEY_ENV}"`)
     expect(toml).toContain('wire_api = "chat"')
   })
 
@@ -123,7 +123,7 @@ describe('buildCustomProviderConfigToml', () => {
       wireApi: 'responses',
     })
     expect(toml).toContain('wire_api = "responses"')
-    expect(toml).toContain('name = "自定义 API"')
+    expect(toml).toContain('name = "Custom API"')
   })
 
   it('转义 model/name/baseUrl 中的双引号与反斜杠', () => {
@@ -145,7 +145,7 @@ describe('buildCustomProviderSpawnEnv', () => {
       'D:/home/codex-isolated',
     )
     expect(env.CODEX_HOME).toBe('D:/home/codex-isolated')
-    expect(env[INKDOWN_PROVIDER_API_KEY_ENV]).toBe('sk-test')
+    expect(env[ACP_CUSTOM_PROVIDER_API_KEY_ENV]).toBe('sk-test')
     expect('OPENAI_API_KEY' in env).toBe(false)
   })
 })

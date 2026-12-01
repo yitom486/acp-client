@@ -7,6 +7,7 @@ let health: McpConnectionHealth
 let client: object
 let request: ReturnType<typeof vi.fn>
 let suppressed: boolean
+let suppressEvents: Array<[boolean, string | undefined]>
 let connected: boolean
 let events: AcpMcpRecoveryEvent[]
 const sessionId = 'existing-session'
@@ -18,6 +19,7 @@ beforeEach(() => {
   health = new McpConnectionHealth()
   client = {}
   suppressed = false
+  suppressEvents = []
   connected = true
   events = []
   request = vi.fn(async () => ({ sessionId }))
@@ -25,7 +27,10 @@ beforeEach(() => {
     request,
     getCapabilities: () => ({ resume: true, load: true }),
     isConnected: () => connected,
-    onSuppressUpdates: (value) => { suppressed = value },
+    onSuppressUpdates: (value, sid) => {
+      suppressed = value
+      suppressEvents.push([value, sid])
+    },
     onEvent: (event) => events.push(event),
     discoveryTimeoutMs: 100,
     requestTimeoutMs: 200,
@@ -55,6 +60,10 @@ describe('AcpMcpSessionRecovery', () => {
     health.discovered({})
     await pending
     expect(suppressed).toBe(false)
+    expect(suppressEvents).toEqual([
+      [true, sessionId],
+      [false, sessionId],
+    ])
     await manager.ensureReady(sessionId)
     expect(request).toHaveBeenCalledOnce()
     expect(events.map((event) => event.type)).toEqual(['started', 'discovered'])
@@ -152,6 +161,10 @@ describe('AcpMcpSessionRecovery', () => {
     finish({ sessionId })
     expect(await checked).toBeInstanceOf(AcpMcpRecoveryCancelledError)
     expect(suppressed).toBe(true)
+    expect(suppressEvents).toEqual([
+      [true, sessionId],
+      [false, sessionId],
+    ])
     expect(events.some((event) => event.type === 'discovered')).toBe(false)
   })
 

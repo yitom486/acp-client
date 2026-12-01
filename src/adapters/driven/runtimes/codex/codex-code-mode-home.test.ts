@@ -90,9 +90,9 @@ describe('provisionCodexCodeModeHome', () => {
     expect(resolveAppCodexHome('C:/app-data')).toMatch(/codex-home$/)
   })
 
-  it('honors ACP_CODEX_HOME and ACP_STUDIO_HOME instead of a fixed path', () => {
+  it('honors ACP_CODEX_HOME and ACP_DATA_DIR instead of a fixed path', () => {
     expect(resolveAppCodexHome(undefined, { ACP_CODEX_HOME: 'X:/custom-home' })).toBe('X:/custom-home')
-    expect(resolveAppCodexHome(undefined, { ACP_STUDIO_HOME: 'X:/studio' })).toBe(join('X:/studio', 'codex-home'))
+    expect(resolveAppCodexHome(undefined, { ACP_DATA_DIR: 'X:/acp-data' })).toBe(join('X:/acp-data', 'codex-home'))
     // ACP_CODEX_HOME wins over a base argument as the explicit override
     expect(resolveAppCodexHome('X:/base', { ACP_CODEX_HOME: 'X:/custom-home' })).toBe('X:/custom-home')
   })

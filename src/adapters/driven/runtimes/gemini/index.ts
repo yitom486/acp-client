@@ -40,6 +40,7 @@ export const geminiRuntimePlugin: AcpRuntimePlugin = {
     command: isWindowsPlatform() ? 'gemini.cmd' : 'gemini',
     args: ['--acp'],
     requiredEnvKeys: [],
+    supportTier: 'experimental',
   },
   auth: {
     probeAuth: () => probeGeminiAuth(),

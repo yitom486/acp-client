@@ -27,6 +27,8 @@ export function createSidecarRouter() {
             id: plugin.manifest.id,
             name: plugin.manifest.name,
             looksLoggedIn: auth.looksLoggedIn,
+            supportTier: plugin.manifest.supportTier ?? 'experimental',
+            verifiedVersions: plugin.manifest.verifiedVersions ?? [],
           }
         })
         sendResponse(id, { runtimes })

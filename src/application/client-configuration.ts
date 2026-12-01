@@ -1,4 +1,4 @@
-import { DEFAULT_ACP_RUNTIME_ID, type AcpRuntimeInfo } from '../domain/contracts'
+import { DEFAULT_ACP_RUNTIME_ID, emptyAcpAuthPreflight, type AcpRuntimeInfo } from '../domain/contracts'
 import {
   ACP_PROMPT_IDLE_TIMEOUT_MS, ACP_PROMPT_MAX_DURATION_MS, ACP_SDK_REQUEST_TIMEOUT_MS, isAcpRuntimePlugin,
   type AcpRuntimePlugin,
@@ -61,7 +61,7 @@ export function resolveClientConfiguration(options: AcpClientEngineOptions, port
       : ports.defaultMaxReadBytes
 
   if (options.resources && !ports.resources.isAbsolutePath(options.resources.directory)) {
-    throw new Error('resources.directory 必须是本机绝对路径')
+    throw new Error('resources.directory must be an absolute local path')
   }
   const configurationScope = options.resources?.configurationScope ?? 'overlay'
   if (configurationScope !== 'overlay' && configurationScope !== 'session') {
@@ -74,20 +74,47 @@ export function resolveClientConfiguration(options: AcpClientEngineOptions, port
   const runtime = options.runtime
   let plugin: AcpRuntimePlugin
   let runtimeInfo: AcpRuntimeInfo
-  let hasCustomRuntime = false
+  let useDynamicCommandResolution = false
   if (isAcpRuntimePlugin(runtime)) {
+    if (!runtime.id.trim() || !runtime.manifest.command.trim() || !Array.isArray(runtime.manifest.args)) {
+      throw new TypeError('Invalid AcpRuntimePlugin: non-empty id, manifest.command, and manifest.args array are required')
+    }
     plugin = runtime
     runtimeInfo = runtime.manifest
+    const registered = ports.runtimeRegistry.get(runtime.id)
+    const overridesRegisteredCommand =
+      registered !== undefined &&
+      registered !== runtime &&
+      (runtime.manifest.command !== registered.manifest.command ||
+        runtime.manifest.args.join('\0') !== registered.manifest.args.join('\0'))
+    useDynamicCommandResolution = !overridesRegisteredCommand
   } else if (typeof runtime === 'object' && runtime !== null) {
-    hasCustomRuntime = true
+    if (
+      typeof runtime.id !== 'string' ||
+      !runtime.id.trim() ||
+      typeof runtime.command !== 'string' ||
+      !runtime.command.trim() ||
+      !Array.isArray(runtime.args)
+    ) {
+      throw new TypeError('Invalid custom AcpRuntimeInfo: non-empty id, command, and args array are required')
+    }
     runtimeInfo = runtime
-    plugin = ports.runtimeRegistry.resolve(runtime.id)
+    const registered = ports.runtimeRegistry.get(runtime.id)
+    plugin = registered
+      ? { ...registered, manifest: runtime }
+      : {
+          id: runtime.id,
+          manifest: runtime,
+          auth: { probeAuth: emptyAcpAuthPreflight },
+        }
+    useDynamicCommandResolution = false
   } else {
     const runtimeId = runtime ?? DEFAULT_ACP_RUNTIME_ID
     const found = ports.runtimeRegistry.get(runtimeId)
-    if (!found) throw new Error(`未知或未注册的 ACP 运行时模板: ${runtimeId}`)
+    if (!found) throw new Error(`Unknown or unregistered ACP runtime: ${runtimeId}`)
     plugin = found
     runtimeInfo = found.manifest
+    useDynamicCommandResolution = true
   }
 
   function log(level: 'info' | 'warn' | 'error', message: string, meta?: unknown): void {
@@ -102,7 +129,7 @@ export function resolveClientConfiguration(options: AcpClientEngineOptions, port
     workspaceRoot, hostCapabilities: resolvedHostCapabilities, clientInfo, dataDir, proxyOverride, extraEnv,
     requestTimeoutMs, promptIdleTimeoutMs, promptMaxDurationMs, quotaCacheTtlMs, maxReadBytes,
     configurationScope, resourcesDir, attachSkillsMcp, callbacks, processScopeKey,
-    runtimeInfo, plugin, hasCustomRuntime, log,
+    runtimeInfo, plugin, useDynamicCommandResolution, log,
   }
 }
 

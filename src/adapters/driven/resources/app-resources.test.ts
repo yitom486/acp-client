@@ -120,14 +120,14 @@ describe('config.toml 手术合并', () => {
       '[model_providers.other]',
       'model = "other-model"',
       '',
-      '[model_providers.inkdown-custom]',
+      '[model_providers.acp-custom]',
       'name = "stale"',
     ].join('\n')
     const merged = mergeConfigTomlPreserving({
       existingText: existing,
       managedTopKeys: ['model', 'model_provider'],
-      managedTables: ['model_providers.inkdown-custom'],
-      replacementBlock: 'model_provider = "inkdown-custom"\nmodel = "prov-model"\n\n[model_providers.inkdown-custom]\nname = "fresh"\n',
+      managedTables: ['model_providers.acp-custom'],
+      replacementBlock: 'model_provider = "acp-custom"\nmodel = "prov-model"\n\n[model_providers.acp-custom]\nname = "fresh"\n',
     })
     expect(merged).toContain('# keep me')
     expect(merged).toContain('developer_instructions = "Be brief."')

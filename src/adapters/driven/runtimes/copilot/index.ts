@@ -52,6 +52,7 @@ export const copilotRuntimePlugin: AcpRuntimePlugin = {
     command: isWindowsPlatform() ? 'copilot.cmd' : 'copilot',
     args: ['--acp', '--stdio'],
     requiredEnvKeys: [],
+    supportTier: 'experimental',
   },
   auth: {
     probeAuth: () => probeCopilotAuth(),

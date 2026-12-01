@@ -49,8 +49,23 @@ export interface AcpRuntimePlugin {
   readonly quota?: {
     probeQuota: (options?: { sessionId?: string }) => Promise<AcpAgentQuota | null>
   }
+
+  /** [可选] 厂商特异错误分类钩子（优先于通用 Application 启发式匹配） */
+  readonly errors?: {
+    classifyError?: (
+      error: unknown,
+      context: { stage: AcpErrorStage; method?: string },
+    ) => {
+      kind: 'auth_required' | 'transient' | 'unsupported_meta' | 'rate_limited' | 'protocol'
+      code?: AppErrorCode
+      retryable?: boolean
+      nextAction?: AcpErrorNextAction
+    } | undefined
+  }
 }
 ```
+
+建议同时在 `manifest` 中诚实声明 `supportTier`（`'tier1-verified' | 'tier2-contract' | 'experimental'`）和可选的 `verifiedVersions`（已验证的版本号列表），避免将厂商特有补丁与未验证版本直接混入通用的 `src/application/` 状态机。
 
 ---
 
@@ -59,12 +74,12 @@ export interface AcpRuntimePlugin {
 无需 fork 或修改 `@yitom/acp-client`，直接构造一个 `AcpRuntimePlugin`：
 
 ```typescript
+import { AcpClient } from '@yitom/acp-client'
 import {
-  AcpClient,
   createBuiltinRuntimeRegistry,
   emptyAcpAuthPreflight,
   type AcpRuntimePlugin,
-} from '@yitom/acp-client'
+} from '@yitom/acp-client/plugin'
 
 const ollamaPlugin: AcpRuntimePlugin = {
   id: 'ollama-acp',

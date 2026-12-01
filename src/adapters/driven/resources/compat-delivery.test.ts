@@ -36,7 +36,7 @@ afterEach(async () => {
   // rm 成功即 Windows cwd 锁释放，可作进程已亡证据。
   await Promise.all(clients.splice(0).map((c) => c.disconnect().catch(() => {})))
   await Promise.all(dirs.splice(0).map((d) => rmRetry(d)))
-  delete process.env['MONTREE_COMPAT_PROBE_ENV']
+  delete process.env['ACP_COMPAT_PROBE_ENV']
 })
 
 function resourceDir(extra: Record<string, string> = {}, rulesText: string = HOST_RULES): string {
@@ -189,7 +189,7 @@ describe('SDK 兼容引导自动交付（mock peer，真链路）', () => {
 
   it('最终 options.env 生效（透传进 spawn 环境）', async () => {
     const dir = resourceDir()
-    process.env['MONTREE_COMPAT_PROBE_ENV'] = 'probe-env-value'
+    process.env['ACP_COMPAT_PROBE_ENV'] = 'probe-env-value'
     const c = mockClient(dir)
     expect((await c.connect()).ok).toBe(true)
     const s = await c.createSession()

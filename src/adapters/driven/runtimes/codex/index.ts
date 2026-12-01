@@ -17,9 +17,9 @@ import {
   type StoredAcpProvider,
 } from './codex-provider'
 import {
+  ACP_CUSTOM_PROVIDER_ID,
   buildCustomProviderConfigToml,
   buildCustomProviderSpawnEnv,
-  INKDOWN_PROVIDER_ID,
 } from './codex-provider-home'
 import { probeCodexQuota } from './quota'
 
@@ -46,7 +46,7 @@ export async function provisionCustomProviderCodexHome(
       mergeConfigTomlPreserving({
         existingText: existing,
         managedTopKeys: ['model', 'model_provider'],
-        managedTables: [`model_providers.${INKDOWN_PROVIDER_ID}`],
+        managedTables: [`model_providers.${ACP_CUSTOM_PROVIDER_ID}`],
         replacementBlock: buildCustomProviderConfigToml(provider),
       }),
       'utf8',
@@ -70,6 +70,8 @@ export const codexRuntimePlugin: AcpRuntimePlugin = {
     command: 'bunx',
     args: ['-y', `${CODEX_ACP_NPM_PACKAGE}@latest`],
     requiredEnvKeys: ['OPENAI_API_KEY', 'CODEX_API_KEY'],
+    supportTier: 'tier1-verified',
+    verifiedVersions: ['2.2.2'],
   },
   auth: {
     probeAuth: () => probeCodexAuth(),

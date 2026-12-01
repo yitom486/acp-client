@@ -72,6 +72,8 @@ export type AcpConnectionStatus =
   | 'connected'
   | 'error'
 
+export type AcpRuntimeSupportTier = 'tier1-verified' | 'tier2-contract' | 'experimental'
+
 export interface AcpRuntimeInfo {
   id: string
   name: string
@@ -80,6 +82,8 @@ export interface AcpRuntimeInfo {
   args: string[]
   requiredEnvKeys: string[]
   authHint?: string
+  supportTier?: AcpRuntimeSupportTier
+  verifiedVersions?: readonly string[]
 }
 
 export interface AcpAuthMethod {

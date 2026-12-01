@@ -35,6 +35,14 @@ flowchart TD
 | 资源配置 | [资源模块](../src/application/client-resources.ts) | 准备子进程配置，记录资源报告与会话投递，并清理临时配置。 |
 | Agent 回调 | [宿主回调](../src/adapters/driven/transport/client-handlers.ts)、[事件分发](../src/application/client-session-events.ts) | 检查文件与终端权限，转发原始会话更新和类型化事件。 |
 
-应用层依赖 `domain` 与 `ports`。默认装配负责注入 Node.js 实现。新增运行时通常从[插件指南](adding-an-agent.md)开始。分层约束由[架构边界测试](../src/architecture-boundaries.test.ts)检查。
+应用层依赖 `domain` 与 `ports`。默认装配负责注入 Node.js 实现。新增运行时通常从[插件指南](adding-an-agent.md)开始。分层约束（包括核心入口 `src/index.ts` 不得直接引用 `adapters/driven/**`）由[架构边界测试](../src/architecture-boundaries.test.ts)检查。
+
+## 对外包边界与信任边界
+
+- **三级导出入口**：
+  - `@yitom/acp-client`（[src/index.ts](../src/index.ts)）：稳定 Core API，面向业务宿主。
+  - `@yitom/acp-client/plugin`（[src/plugin.ts](../src/plugin.ts)）：Extension API，面向运行时插件作者与自定义 Port 集成方。
+  - `@yitom/acp-client/internal`（[src/internal.ts](../src/internal.ts)）：内部驱动适配器与内置插件模块，不承诺 SemVer 稳定性。
+- **本地可信宿主边界**：SDK 负责子进程、协议握手与宿主回调资源限制（工作区 `realpath` 防符号链接逃逸、分块流式文本读取、终端 `cwd` 与 `terminalEnv` 环境过滤、`hostCapabilities` 能力门控），但不是进程级 OS 隔离沙箱。
 
 接入、事件与错误格式见 [API 参考](api-reference.md#会话管理与事件)和 [Sidecar 集成](tauri-integration.md#会话管理与事件)。

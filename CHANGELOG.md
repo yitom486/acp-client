@@ -1,0 +1,60 @@
+# Changelog
+
+All notable changes to `@yitom/acp-client` will be documented in this file.
+
+The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
+and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
+
+## [Unreleased]
+
+### Added
+- **ACP v1 protocol parity**: Added `elicitation/create` (form & URL), `elicitation/complete`, `logout`, `session/set_mode`, and extended `ContentBlock` prompt inputs (`text`, `image`, `audio`, `resource_link`, `resource`) across SDK and `acp-engine` Sidecar.
+- **Three-tier package exports**: Split package exports into `@yitom/acp-client` (Core API), `@yitom/acp-client/plugin` (Extension API for runtime plugins & custom ports), and `@yitom/acp-client/internal` (unstable low-level Node adapters).
+- **Host security hardening**:
+  - Added canonical `realpath` boundary validation (`assertRealPathInsideWorkspace` / `assertRealPathInsideWorkspaceSync`) to prevent symlink, Windows junction, and dangling-symlink workspace escapes on file read/write and terminal `cwd`.
+  - Replaced whole-file reads in `acpReadTextFile` with bounded chunked streaming reads and UTF-8 boundary-safe truncation via `StringDecoder`.
+  - Added optional `terminalEnv` (`policy: 'inherit' | 'minimal'`, `allowedEnvKeys`, `blockedEnvKeys`, `envFilter`) for host terminal environment isolation.
+- **Plugin error classification hook**: Added optional `errors?: { classifyError }` capability to `AcpRuntimePlugin` so vendor-specific error classification stays inside runtime plugins rather than `src/application/`.
+- **Multi-session replay & suppression isolation**: Scoped MCP recovery and `session/load` update suppression per `sessionId`, tagged replayed `session/load` events with `isReplay: true`, and added `suppressReplayUpdates` option on `createSession` / Sidecar `session/open`.
+- **Runtime support tiers**: Added `supportTier` (`'tier1-verified' | 'tier2-contract' | 'experimental'`) and `verifiedVersions` to `AcpRuntimeInfo` across all 10 built-in runtimes and Sidecar `runtimes/list`.
+- **Engineering & CI**: Added root MIT `LICENSE`, macOS (`macos-latest`) CI matrix job, comment-aware import extraction in `architecture-boundaries.test.ts`, and dedicated unit test suites for `claude`, `copilot`, and `gemini` plugins.
+
+### Changed
+- Tightened `src/index.ts` (Core API) so it no longer exports raw driven adapters directly; enforced by `architecture-boundaries.test.ts` and `scripts/smoke-dist-resources.mjs`.
+- Standardized runtime resolution in `resolveClientConfiguration`: validates custom `AcpRuntimeInfo` / `AcpRuntimePlugin` shapes, keeps bare `AcpRuntimeInfo` manifests self-consistent, and avoids overwriting explicit command/args overrides when cloning a registered plugin.
+- Unified application-layer error and log messages in `src/application/` to English and changed overlapping `connect()` errors from `ACP_PROTOCOL_ERROR` to `INVALID_STATE` (`nextAction: 'wait'`).
+- Removed remaining downstream app identifiers (`inkdown-custom`, `INKDOWN_PROVIDER_API_KEY`, `ACP_STUDIO_HOME`, and test fixture references) in favor of neutral `ACP_*` naming (`ACP_CUSTOM_PROVIDER_ID`, `ACP_CUSTOM_PROVIDER_API_KEY`, `ACP_DATA_DIR`).
+
+## [0.2.2] - 2026-11-30
+
+### Added
+- Unified ACP session management (`listSessions`, `closeSession`, `deleteSession`, `restorePolicy: 'restore-only'`, `openReport`) and typed session event subscriptions (`onSessionEvent`, `subscribeSession`).
+- Added `hostCapabilities` handshake negotiation and enforcement (`readTextFile`, `writeTextFile`, `terminal`).
+- Added black-box SDK lifecycle integration tests over real stdio.
+
+### Changed
+- Split `AcpClientEngine` and `sidecar/main.ts` into focused modules (`client-configuration`, `client-connection`, `client-sessions`, `client-resources`, `client-session-events`, and sidecar `router` / `connection` / `sessions` / `permissions`).
+
+## [0.2.1] - 2026-11-27
+
+### Changed
+- Refined `RuntimeRegistryPort` read-only vs mutable contracts, tightened `architecture-boundaries.test.ts`, and updated API reference docs.
+
+## [0.2.0] - 2026-11-27
+
+### Changed (Breaking)
+- Adopted Hexagonal Architecture (`domain`, `ports`, `application`, `adapters/driving`, `adapters/driven`, `bootstrap`) guarded by automated boundary tests.
+- Replaced per-runtime adapter hooks with unified, self-contained `AcpRuntimePlugin` and isolated `createRuntimeRegistry()` / `createBuiltinRuntimeRegistry()`.
+- Migrated OpenCode quota probing to the official CLI path and removed legacy Inkdown-specific MCP/contract leftovers.
+
+## [0.1.16] - 2026-11-24
+
+### Added
+- Native activity-based prompt timeout (`idleTimeoutMs` / `maxDurationMs`) with automatic pause during user permission prompts.
+- Removed hardcoded client identity defaults.
+
+## [0.1.15] - 2026-11-22
+
+### Added
+- Native `antigravity-cli` (`agy acp`) runtime integration, CLI path discovery, and quota probe interface.
+- Generic MCP long-session recovery (`McpConnectionHealth` / `AcpMcpSessionRecovery`), session-level Code Mode (PTC) negotiation, and DeepSeek DSH platform quota probing.

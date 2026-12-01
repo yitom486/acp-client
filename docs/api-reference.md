@@ -2,6 +2,12 @@
 
 本文档详细列出 `@yitom/acp-client` 导出的所有核心类、方法与类型定义。
 
+## 0. 三级导出入口（Core / Plugin / Internal）
+
+- `@yitom/acp-client`（Core API）：高稳定性主入口，提供 `AcpClient`、`AcpSessionHandle`、纯域契约/事件/能力/块辅助函数、`McpConnectionHealth`、`AcpMcpSessionRecovery` 以及只读内置运行时查询（`BUILTIN_ACP_RUNTIMES`、`DEFAULT_RUNTIME_REGISTRY`、`listAcpRuntimes`、`getAcpRuntime`）。
+- `@yitom/acp-client/plugin`（Extension API）：面向插件作者与自定义 Port 集成方，额外导出 `createRuntimeRegistry`、`createBuiltinRuntimeRegistry`、`getRuntimePlugin`、`AcpClientEngine`、`createDefaultAcpPorts`、Port 接口与资源准备辅助工具。
+- `@yitom/acp-client/internal`（Internal API）：底层 Node I/O 适配器、进程管理器、传输实现与各内置运行时插件模块，**不承诺次版本向后兼容**。
+
 ---
 
 ## 1. `AcpClient` 类
@@ -29,9 +35,11 @@ const client = new AcpClient(options: AcpClientOptions)
 | `promptIdleTimeoutMs` | `number` | 否 | `session/prompt` 原生静默超时（毫秒，收到事件/FS/终端活动自动重置，等待人工审批期间暂停；默认 `300_000`，`0` 禁用） |
 | `promptMaxDurationMs` | `number` | 否 | `session/prompt` 硬性最大总时长上限（毫秒，默认 `0` 表示不限制总时长） |
 | `quotaCacheTtlMs` | `number` | 否 | 配额缓存有效期（毫秒，默认 `30_000`） |
-| `maxReadBytes` | `number` | 否 | `fs/read_text_file` 单次最大读取字节上限（默认 `2MB`） |
+| `maxReadBytes` | `number` | 否 | `fs/read_text_file` 单次最大读取字节上限（默认 `2MB`；流式定长截断，不预读整文件） |
 | `terminalOutputByteLimit` | `number` | 否 | 内置终端输出缓冲区上限（字节，默认 `1MB`） |
-| `resources` | `{ directory: string }` | 否 | 应用资源目录（单目录接口）：含 `AGENTS.md` 与 `skills/<name>/SKILL.md`。提供即走原生资源准备（读取/合并/注入/报告），缺席保持旧行为 |
+| `terminalEnv` | `HostTerminalEnvOptions` | 否 | 内置宿主终端的子进程环境变量策略（`policy?: 'inherit' \| 'minimal'`、`allowedEnvKeys`、`blockedEnvKeys`、`envFilter`）；Sidecar `client/connect` 支持 `policy` / `allowedEnvKeys` / `blockedEnvKeys` |
+| `hostCapabilities` | `AcpHostCapabilities` | 否 | 宿主能力开关（`readTextFile`、`writeTextFile`、`terminal`、`elicitation`） |
+| `resources` | `{ directory: string; attachSkillsMcp?: boolean; configurationScope?: 'overlay' \| 'session' }` | 否 | 应用资源目录（单目录接口）：含 `AGENTS.md` 与 `skills/<name>/SKILL.md`。提供即走原生资源准备（读取/合并/注入/报告），缺席保持旧行为 |
 | `callbacks` | `AcpClientCallbacks` | 否 | 事件与审批回调钩子（详见下文） |
 
 ### 实例属性
@@ -51,8 +59,11 @@ const client = new AcpClient(options: AcpClientOptions)
 #### `createSession(options?): Promise<Result<AcpSessionHandle, AppError>>`
 开启一个新会话或恢复已有会话。
 - `options.resumeSessionId?: string | null`：尝试恢复的会话 ID
+- `options.restorePolicy?: 'restore-or-create' | 'restore-only'`：恢复策略（默认 `'restore-or-create'`）
 - `options.mcpServers?: unknown[]`：挂载的 MCP 服务器列表
+- `options.mcpHealth?: AcpMcpHealthMonitor`：MCP 工具连接健康监测器
 - `options.codeMode?: 'on' | 'off'`：会话级 Code Mode（PTC），见下
+- `options.suppressReplayUpdates?: boolean`：是否在 `session/load` 历史恢复期间丢弃该会话的历史 `session/update` 通知（默认 `false`，此时历史事件会标记 `isReplay: true` 正常发出）
 
 #### 会话级 Code Mode（PTC）
 
@@ -155,11 +166,11 @@ export interface AcpClientCallbacks {
 
 ## 4. 运行时插件与注册表
 
-- `getRuntimePlugin(runtimeId, registry?)` 按 ID 或别名解析插件。未知 ID 会返回通用插件。
-- `getAcpRuntime(runtimeId, registry?)` 查询运行时的启动模板，未知 ID 返回 `undefined`。
-- `createRuntimeRegistry(plugins?)` 创建独立的可注册实例。`createBuiltinRuntimeRegistry(extraPlugins?)` 创建带内置插件的实例。
-- `DEFAULT_RUNTIME_REGISTRY` 提供只读查询。`DEFAULT_RUNTIME_REGISTRY.clone()` 返回可注册的独立副本。
-- `BUILTIN_ACP_RUNTIMES` 列出内置运行时的启动模板。
+主入口 `@yitom/acp-client` 导出只读查询门面；插件开发与注册表创建接口位于 `@yitom/acp-client/plugin`：
+
+- `DEFAULT_RUNTIME_REGISTRY`、`BUILTIN_ACP_RUNTIMES`、`listAcpRuntimes(registry?)`、`getAcpRuntime(runtimeId, registry?)`（主入口可用）：只读列出与查询内置运行时启动模板；每个内置 `AcpRuntimeInfo` 均声明 `supportTier`（`'tier1-verified' | 'tier2-contract' | 'experimental'`）与可选 `verifiedVersions`。
+- `getRuntimePlugin(runtimeId, registry?)`（`@yitom/acp-client/plugin`）：按 ID 或别名解析插件。未知 ID 会返回通用插件。
+- `createRuntimeRegistry(plugins?)` / `createBuiltinRuntimeRegistry(extraPlugins?)`（`@yitom/acp-client/plugin`）：创建独立的可注册实例，也可调用 `DEFAULT_RUNTIME_REGISTRY.clone()` 获取可变副本。
 
 ### 从 0.1.x 迁移
 
@@ -306,11 +317,20 @@ if (!opened.ok) {
 | `prompt_finished` | Agent 返回的 `stopReason` 和响应 |
 | `prompt_failed` | SDK 的结构化 `error` |
 
-通知保留 `raw` 原始数据，现有 `onSessionUpdate` 回调也可继续使用。断开连接时，在途 prompt 的结果可以返回 `CANCELLED`。错误保留 `code` 和 `message`，支持按 `stage` 和 `nextAction` 决定处理方式，Agent 返回数字错误码时可读取 `rpcCode`。`client.requestAgent(method, params)` 提供原始 RPC 转发。涉及会话状态的操作应使用对应的会话方法，让 SDK 同步维护本地状态。
+通知保留 `raw` 原始数据，现有 `onSessionUpdate` 回调也可继续使用。通过 `session/load` 恢复历史会话期间到达的 `session/update` 事件（`message_delta`、`tool_call`、`config_options`、`update`）默认会附带 `isReplay: true`（实时流不包含该字段）；若希望在加载时丢弃历史回放，可在 `createSession({ suppressReplayUpdates: true })`（Sidecar `session/open` 同名参数）开启抑制。断开连接时，在途 prompt 的结果可以返回 `CANCELLED`。错误保留 `code` 和 `message`，支持按 `stage` 和 `nextAction` 决定处理方式，Agent 返回数字错误码时可读取 `rpcCode`。`client.requestAgent(method, params)` 提供原始 RPC 转发。涉及会话状态的操作应使用对应的会话方法，让 SDK 同步维护本地状态。
+
+### 多会话并发与事件一致性契约
+
+- **会话并发**：同一个 `AcpClient` 连接允许同时维护多个会话、并发订阅事件并向不同 `sessionId` 发送 `prompt`，请求追踪（`inflightTrackers`）、命令缓存与配额缓存均按 `sessionId` 独立维护。
+- **事件抑制与回放隔离**：`session/load` 的历史回放标记与 `AcpMcpSessionRecovery` 的更新抑制均按 `sessionId` 独立计数；A 会话执行恢复或加载历史时，不会吞掉或误标同一连接下正在运行的 B 会话的实时事件。
+- **MCP 恢复并发边界**：同一连接下的 `AcpMcpSessionRecovery` 仍采用连接级串行恢复锁——某会话恢复期间会拒绝其他会话同时发起 MCP 恢复，且若同连接存在其他在途 `prompt` 会拒绝触发恢复（返回错误提示重试），以避免底层单路连接状态竞争。
+- **订阅语义**：`subscribeSession` 为**纯实时推送**模型，取消订阅后不会在客户端缓冲区保存离线期间的实时事件；再次接入如需还原上下文，可通过 `createSession({ resumeSessionId, restorePolicy: 'restore-only' })` 触发恢复或 `session/load` 回放。
 
 ### 宿主提供的文件、终端与交互提问能力
 
-在 `AcpClient` 构造参数中设置 `hostCapabilities`，例如对当前工作区只开放文本读取，并同时开启表单与 URL 交互提问：
+> **信任边界声明**：`@yitom/acp-client` 是本地可信运行时管理 SDK，而非 OS/进程沙箱。FileSystem 与 Terminal 防护仅作用于 Agent 通过 ACP 协议发起的宿主回调，无法限制已启动 Agent 子进程自身的直接系统调用。
+
+在 `AcpClient` 构造参数中设置 `hostCapabilities` 与 `terminalEnv`，例如对当前工作区只开放文本读取、关闭终端或收敛终端环境变量：
 
 ```ts
 const client = new AcpClient({
@@ -321,10 +341,15 @@ const client = new AcpClient({
     terminal: false,
     elicitation: { form: true, url: true },
   },
+  terminalEnv: {
+    policy: 'minimal',
+    allowedEnvKeys: ['NODE_ENV'],
+    blockedEnvKeys: ['OPENAI_API_KEY'],
+  },
 })
 ```
 
-`readTextFile`、`writeTextFile`、`terminal` 省略时默认为 `true`。`elicitation.form` 在注册了 `callbacks.onElicitationRequest` 时默认启用（否则为 `false`）；`elicitation.url` 默认为 `false`，需显式开启。SDK 在 ACP 握手时声明配置，并拒绝 Agent 发来的已禁用宿主回调（返回 JSON-RPC `-32601`）。这些开关适用于通过 ACP 向宿主发起的操作。Agent 子进程自身的文件访问和命令执行由其运行时权限与操作系统约束。
+`readTextFile`、`writeTextFile`、`terminal` 省略时默认为 `true`。`elicitation.form` 在注册了 `callbacks.onElicitationRequest` 时默认启用（否则为 `false`）；`elicitation.url` 默认为 `false`，需显式开启。SDK 在 ACP 握手时声明配置，并拒绝 Agent 发来的已禁用宿主回调（返回 JSON-RPC `-32601`）。在启用读写与终端时，FS 读写会执行 `realpath` 解析以阻断工作区外符号链接/junction/悬空软链逃逸，读取按 `maxReadBytes` 分块流式截断；终端 `cwd` 同样做 `realpath` 校验，并按 `terminalEnv` 过滤继承的宿主环境变量。
 
 ## MCP 长会话恢复
 

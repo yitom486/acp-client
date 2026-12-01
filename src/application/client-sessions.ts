@@ -31,7 +31,9 @@ type SessionConnection = Pick<ClientConnection,
   'endpoint' | 'generation' | 'initializeResponse' | 'isConnected' | 'request' | 'releaseSession'>
 
 export class ClientSessions {
-  private suppressRecoveryUpdates = false
+  private readonly suppressedSessions = new Map<string, number>()
+  private readonly replayingSessions = new Map<string, number>()
+  private globalSuppressionCount = 0
 
   private readonly commandsCache = new AvailableCommandsCache()
   private readonly quotaCache = new QuotaCache()
@@ -70,8 +72,12 @@ export class ClientSessions {
       }),
       isConnected: () => this.connection.isConnected,
       isBusy: (sessionId) => [...this.inflightTrackers.keys()].some((id) => id !== sessionId),
-      onSuppressUpdates: (suppress) => {
-        this.suppressRecoveryUpdates = suppress
+      onSuppressUpdates: (suppress, sessionId) => {
+        if (sessionId) {
+          this.adjustSessionCounter(this.suppressedSessions, sessionId, suppress ? 1 : -1)
+        } else {
+          this.globalSuppressionCount = Math.max(0, this.globalSuppressionCount + (suppress ? 1 : -1))
+        }
       },
       onEvent: (event) =>
         this.config.callbacks.onLog?.('info', 'mcp.recovery.' + event.type, {
@@ -79,6 +85,12 @@ export class ClientSessions {
           method: event.method,
         }),
     })
+  }
+
+  private adjustSessionCounter(map: Map<string, number>, sessionId: string, delta: 1 | -1): void {
+    const next = (map.get(sessionId) ?? 0) + delta
+    if (next <= 0) map.delete(sessionId)
+    else map.set(sessionId, next)
   }
 
   private get connection(): SessionConnection {
@@ -112,7 +124,13 @@ export class ClientSessions {
   onUpdate(params: Record<string, unknown>): void {
     this.commandsCache.observe(params)
     this.quotaCache.observe(params, this.config.runtimeInfo.id)
-    if (!this.suppressRecoveryUpdates) this.events.onUpdate(params)
+    const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
+    const suppressed =
+      this.globalSuppressionCount > 0 ||
+      (sessionId !== undefined && (this.suppressedSessions.get(sessionId) ?? 0) > 0)
+    if (suppressed) return
+    const isReplay = sessionId !== undefined && (this.replayingSessions.get(sessionId) ?? 0) > 0
+    this.events.onUpdate(params, isReplay ? { isReplay: true } : undefined)
   }
 
   subscribeSession(sessionId: string, listener: AcpSessionEventListener): () => void {
@@ -214,6 +232,14 @@ export class ClientSessions {
         mcpServers,
         sessionMeta,
         preserveMcpOnRetry: true,
+        onSuppressUpdates: restoringId
+          ? (suppress) => {
+              if (generation !== this.connection.generation) return
+              const target = options?.suppressReplayUpdates ? this.suppressedSessions : this.replayingSessions
+              this.adjustSessionCounter(target, restoringId, suppress ? 1 : -1)
+            }
+          : undefined,
+        classifyError: this.config.plugin.errors?.classifyError,
         log: (level, msg, meta) => this.config.callbacks.onLog?.(level, msg, meta),
       })
 
@@ -268,7 +294,11 @@ export class ClientSessions {
           restoreAttempts: e.restoreAttempts,
         })
       }
-      return err(rpcFailure('open_session', e))
+      return err(
+        rpcFailure('open_session', e, 'ACP_PROTOCOL_ERROR', {
+          classifyError: this.config.plugin.errors?.classifyError,
+        }),
+      )
     } finally {
       if (restoringId && generation === this.connection.generation) this.restoringSessions.delete(restoringId)
     }
@@ -422,7 +452,12 @@ export class ClientSessions {
         this.elicitations.cancel('session_cancelled', sessionId)
         void endpoint.notify(ACP_METHODS.sessionCancel, { sessionId }).catch(() => undefined)
       }
-      return err(rpcFailure(stage, e))
+      return err(
+        rpcFailure(stage, e, 'ACP_PROTOCOL_ERROR', {
+          method: stage === 'prompt' ? ACP_METHODS.sessionPrompt : undefined,
+          classifyError: this.config.plugin.errors?.classifyError,
+        }),
+      )
     } finally {
       if (generation === this.connection.generation) this.inflightTrackers.delete(sessionId)
     }
@@ -449,7 +484,14 @@ export class ClientSessions {
       await notifying
       if (generation === this.connection.generation) return ok(undefined)
     } catch (error) {
-      if (generation === this.connection.generation) return err(rpcFailure('cancel', error))
+      if (generation === this.connection.generation) {
+        return err(
+          rpcFailure('cancel', error, 'ACP_PROTOCOL_ERROR', {
+            method: ACP_METHODS.sessionCancel,
+            classifyError: this.config.plugin.errors?.classifyError,
+          }),
+        )
+      }
     }
     return err(clientError('cancel', 'CANCELLED', 'Connection changed during cancellation'))
   }
@@ -478,6 +520,9 @@ export class ClientSessions {
 
   beginTeardown(): void {
     this.mcpRecovery.reset()
+    this.suppressedSessions.clear()
+    this.replayingSessions.clear()
+    this.globalSuppressionCount = 0
     this.inflightTrackers.clear()
     this.permissions.cancel('connection_closed')
     this.elicitations.cancel('connection_closed')
@@ -491,6 +536,9 @@ export class ClientSessions {
     this.sessionLedger.clear()
     this.resources.clearSessionGuides()
     this.commandsCache.clear()
+    this.suppressedSessions.clear()
+    this.replayingSessions.clear()
+    this.globalSuppressionCount = 0
     this.endingSessions.clear()
     this.endedSessions.clear()
     this.restoringSessions.clear()

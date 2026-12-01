@@ -15,7 +15,7 @@ export interface AcpMcpRecoveryOptions {
   getCapabilities: () => { resume: boolean; load: boolean }
   isConnected: () => boolean
   isBusy?: (sessionId: string) => boolean
-  onSuppressUpdates?: (suppress: boolean) => void
+  onSuppressUpdates?: (suppress: boolean, sessionId?: string) => void
   onEvent?: (event: AcpMcpRecoveryEvent) => void
   discoveryTimeoutMs?: number
   requestTimeoutMs?: number
@@ -36,7 +36,7 @@ interface Binding extends AcpMcpSessionBinding { disconnects: number }
 export class AcpMcpSessionRecovery {
   private readonly sessions = new Map<string, Binding>()
   private generation = 0
-  private suppressing = false
+  private suppressingSessionId?: string
   private active?: { sessionId: string; controller: AbortController; promise: Promise<void> }
 
   constructor(private readonly options: AcpMcpRecoveryOptions) {}
@@ -68,9 +68,10 @@ export class AcpMcpSessionRecovery {
     this.cancel()
     this.active = undefined
     this.sessions.clear()
-    if (this.suppressing) {
-      this.suppressing = false
-      this.options.onSuppressUpdates?.(false)
+    if (this.suppressingSessionId !== undefined) {
+      const sid = this.suppressingSessionId
+      this.suppressingSessionId = undefined
+      this.options.onSuppressUpdates?.(false, sid)
     }
   }
 
@@ -111,8 +112,8 @@ export class AcpMcpSessionRecovery {
       if (!methods.length) throw new Error('MCP disconnected and the agent cannot restore this session; reconnect the agent')
       this.emit({ type: 'started', sessionId })
       suppressed = true
-      this.suppressing = true
-      this.options.onSuppressUpdates?.(true)
+      this.suppressingSessionId = sessionId
+      this.options.onSuppressUpdates?.(true, sessionId)
       for (const method of methods) {
         valid()
         const after = monitor.discoveries
@@ -154,8 +155,8 @@ export class AcpMcpSessionRecovery {
       throw error
     } finally {
       if (suppressed && generation === this.generation) {
-        this.suppressing = false
-        this.options.onSuppressUpdates?.(false)
+        this.suppressingSessionId = undefined
+        this.options.onSuppressUpdates?.(false, sessionId)
       }
     }
   }

@@ -47,12 +47,13 @@ export class SidecarSessions {
             return sendClientUnavailable(id, 'open_session')
           }
 
-          const { resumeSessionId, restorePolicy, mcpServers, codeMode } = params ?? {}
+          const { resumeSessionId, restorePolicy, mcpServers, codeMode, suppressReplayUpdates } = params ?? {}
           const sessionResult = await current.createSession({
             resumeSessionId: resumeSessionId ?? null,
             restorePolicy,
             mcpServers: mcpServers ?? [],
             codeMode,
+            suppressReplayUpdates,
           })
 
           if (!sessionResult.ok) {

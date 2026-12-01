@@ -91,13 +91,13 @@ export class ClientConnection {
   > {
     if (this.disconnecting) await this.disconnecting
     if (this.sessions.hasActivePrompts) {
-      return err(clientError('connect', 'ACP_PROTOCOL_ERROR', 'Agent 正在回答，请结束后重新连接'))
+      return err(clientError('connect', 'INVALID_STATE', 'Agent is processing a prompt; finish or cancel before reconnecting'))
     }
     if (this.isConnected && this.initResponse) {
       return ok({ status: this.status, init: this.initResponse })
     }
     if (this.status === 'connecting') {
-      return err(clientError('connect', 'ACP_PROTOCOL_ERROR', 'Agent 正在连接'))
+      return err(clientError('connect', 'INVALID_STATE', 'Agent connection is already in progress'))
     }
 
     this.connectionGen += 1
@@ -115,12 +115,12 @@ export class ClientConnection {
         return err(clientError('spawn', 'ACP_SPAWN_ERROR', blocker))
       }
 
-      // 2. Dynamic CLI command resolution (explicit custom AcpRuntimeInfo is never overwritten)
+      // 2. Dynamic CLI command resolution (explicit custom overrides are never overwritten)
       const effectiveRuntime = { ...this.config.runtimeInfo }
-      if (!this.config.hasCustomRuntime && this.config.plugin.spawn?.resolveCommand) {
+      if (this.config.useDynamicCommandResolution && this.config.plugin.spawn?.resolveCommand) {
         const resolved = this.config.plugin.spawn.resolveCommand()
         if (!resolved) {
-          const message = `运行时 CLI 未安装: ${this.config.runtimeInfo.id}`
+          const message = `Runtime CLI is not installed: ${this.config.runtimeInfo.id}`
           this.setStatus('error', message)
           return err(clientError('spawn', 'ACP_SPAWN_ERROR', message))
         }
@@ -145,14 +145,14 @@ export class ClientConnection {
       if (this.resources.enabled) {
         const prepared = await this.resources.prepare(effectiveRuntime.command, spawnEnv.env,
           () => connectGen === this.connectionGen && this.currentStatus === 'connecting')
-        if (!prepared) return err(clientError(stage, 'CANCELLED', '连接已取消'))
+        if (!prepared) return err(clientError(stage, 'CANCELLED', 'Connection cancelled'))
         finalEnv = { ...spawnEnv.env, ...prepared.env }
         profileTag = prepared.profileTag
       }
 
       await this.config.plugin.spawn?.beforeSpawn?.()
       if (connectGen !== this.connectionGen || this.currentStatus !== 'connecting') {
-        return err(clientError(stage, 'CANCELLED', '连接已取消'))
+        return err(clientError(stage, 'CANCELLED', 'Connection cancelled'))
       }
 
       // 5. Launch or reuse warm agent process
@@ -173,7 +173,7 @@ export class ClientConnection {
           reuseDegraded = true
           this.config.callbacks.onLog?.(
             'warn',
-            '应用资源摘要已变更但旧进程正忙，沿用旧进程并降级，新摘要下次冷启动生效',
+            'Application resources digest changed while previous process is busy; reusing existing process until next cold start',
           )
         }
       }
@@ -190,9 +190,9 @@ export class ClientConnection {
           onStderrLine: (line) => this.config.callbacks.onStderrLine?.(line),
           onExit: (code, signal) => {
             if (this.connectionGen !== connectGen) return
-            this.config.callbacks.onLog?.('warn', `Agent 进程已退出 (code: ${code}, signal: ${signal})`)
+            this.config.callbacks.onLog?.('warn', `Agent process exited (code: ${code}, signal: ${signal})`)
             if (this.status === 'connected' || this.status === 'connecting') {
-              void this.disconnect('Agent 进程异常终止')
+              void this.disconnect('Agent process terminated unexpectedly')
             }
           },
         })
@@ -259,12 +259,16 @@ export class ClientConnection {
       return ok({ status: 'connected', init: initResp })
     } catch (e) {
       if (connectGen !== this.connectionGen) {
-        return err(clientError(stage, 'CANCELLED', '连接已被新请求取代'))
+        return err(clientError(stage, 'CANCELLED', 'Connection superseded by a newer request'))
       }
       const message = e instanceof Error ? e.message : String(e)
       this.setStatus('error', message)
       await this.disconnect(message)
-      return err(rpcFailure(stage, e, stage === 'spawn' ? 'ACP_SPAWN_ERROR' : 'ACP_PROTOCOL_ERROR'))
+      return err(
+        rpcFailure(stage, e, stage === 'spawn' ? 'ACP_SPAWN_ERROR' : 'ACP_PROTOCOL_ERROR', {
+          classifyError: this.config.plugin.errors?.classifyError,
+        }),
+      )
     }
   }
 
@@ -278,7 +282,14 @@ export class ClientConnection {
       const response = await endpoint.request<T>(method, params, { timeoutMs: this.config.requestTimeoutMs })
       if (generation === this.connectionGen) return ok(response)
     } catch (error) {
-      if (generation === this.connectionGen) return err(rpcFailure(stage, error))
+      if (generation === this.connectionGen) {
+        return err(
+          rpcFailure(stage, error, 'ACP_PROTOCOL_ERROR', {
+            method,
+            classifyError: this.config.plugin.errors?.classifyError,
+          }),
+        )
+      }
     }
     return err(clientError(stage, 'CANCELLED', 'Connection changed during request'))
   }

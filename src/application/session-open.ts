@@ -1,6 +1,11 @@
 import type { AcpSessionRestoreAttempt, AcpSessionRestoreMethod, AcpSessionRestorePolicy } from '../domain/contracts'
 import { mergeTopLevelModelsIntoConfigOptions } from '../domain/session/config-options'
-import type { AcpRpcRequest } from '../ports'
+import type {
+  AcpRpcRequest,
+  RuntimeErrorClassification,
+  RuntimeErrorClassifier,
+  RuntimeErrorContext,
+} from '../ports'
 
 export type { AcpRpcRequest }
 
@@ -19,6 +24,7 @@ export interface RestoreOrCreateSessionInput {
   codeMode?: boolean
   onSuppressUpdates?: (suppress: boolean) => void
   retryDelayMs?: number
+  classifyError?: RuntimeErrorClassifier
   log?: (level: 'info' | 'warn', message: string, data?: Record<string, unknown>) => void
 }
 
@@ -71,6 +77,43 @@ function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error)
 }
 
+export function safeClassifyRuntimeError(
+  classifyError: RuntimeErrorClassifier | undefined,
+  error: unknown,
+  context: RuntimeErrorContext,
+): RuntimeErrorClassification | undefined {
+  if (!classifyError) return undefined
+  try {
+    return classifyError(error, context)
+  } catch {
+    return undefined
+  }
+}
+
+function isAuthError(
+  error: unknown,
+  method: string,
+  classifyError?: RuntimeErrorClassifier,
+): boolean {
+  const classified = safeClassifyRuntimeError(classifyError, error, { stage: 'open_session', method })
+  if (classified) {
+    return classified.kind === 'auth_required' || classified.code === 'UNAUTHORIZED'
+  }
+  return isAuthenticationRequired(errorMessage(error))
+}
+
+function isTransientError(
+  error: unknown,
+  method: string,
+  classifyError?: RuntimeErrorClassifier,
+): boolean {
+  const classified = safeClassifyRuntimeError(classifyError, error, { stage: 'open_session', method })
+  if (classified) {
+    return classified.retryable ?? classified.kind === 'transient'
+  }
+  return isTransientAcpTransportError(error)
+}
+
 /**
  * Pure JSON-RPC transient error classifier (zero `@agentclientprotocol/sdk`
  * dependency — matches any JSON-RPC error carrying numeric `code` + optional `data`).
@@ -109,7 +152,13 @@ export async function restoreOrCreateAcpSession(
   let recoveredToolOutputs: RestoreOrCreateSessionResult['recoveredToolOutputs']
 
   const request = async (method: string, params: Record<string, unknown>) => {
-    const opened = await requestSessionWithResources(input.request, method, params, sessionMeta)
+    const opened = await requestSessionWithResources(
+      input.request,
+      method,
+      params,
+      sessionMeta,
+      input.classifyError,
+    )
     nativeSessionAccepted = opened.nativeSessionAccepted
     const meta = opened.result._meta as { toolOutputRecovery?: { outputs?: unknown } } | undefined
     const outputs = meta?.toolOutputRecovery?.outputs
@@ -169,14 +218,14 @@ export async function restoreOrCreateAcpSession(
         return result
       } catch (error) {
         lastError = errorMessage(error)
-        if (isAuthenticationRequired(lastError)) throw error
+        if (isAuthError(error, rpcMethod, input.classifyError)) throw error
         log('warn', 'session restore failed', {
           method: rpcMethod,
           sessionId: resumeId,
           try: tryIndex,
           error: lastError,
         })
-        const canRetry = tryIndex < maxTries && isTransientAcpTransportError(error)
+        const canRetry = tryIndex < maxTries && isTransientError(error, rpcMethod, input.classifyError)
         if (!canRetry) {
           restoreAttempts.push({ method, ok: false, tries: tryIndex, error: lastError })
           return null
@@ -202,7 +251,10 @@ export async function restoreOrCreateAcpSession(
     try {
       return (await request('session/new', baseParams)) as Record<string, unknown>
     } catch (firstError) {
-      if (isAuthenticationRequired(errorMessage(firstError)) || isTransientAcpTransportError(firstError)) {
+      if (
+        isAuthError(firstError, 'session/new', input.classifyError) ||
+        isTransientError(firstError, 'session/new', input.classifyError)
+      ) {
         throw firstError
       }
       if ((input.mcpServers ?? []).length === 0) throw firstError
@@ -245,7 +297,7 @@ export async function restoreOrCreateAcpSession(
       }
     }
   } else if (resumeId && !input.resumeSupported) {
-    log('info', 'skip session/resume：Agent 未声明 resume 能力')
+    log('info', 'skip session/resume: agent does not advertise resume capability')
   }
 
   if (resumeId && input.loadSupported) {
@@ -270,7 +322,7 @@ export async function restoreOrCreateAcpSession(
       input.onSuppressUpdates?.(false)
     }
   } else if (resumeId && !input.loadSupported) {
-    log('info', 'skip session/load：Agent 未声明 loadSession 能力')
+    log('info', 'skip session/load: agent does not advertise loadSession capability')
   }
 
   if (input.restorePolicy === 'restore-only') {
@@ -282,7 +334,7 @@ export async function restoreOrCreateAcpSession(
   const sessionResult = await requestSessionNew()
   const newSessionId = typeof sessionResult.sessionId === 'string' ? sessionResult.sessionId : null
   if (!newSessionId) {
-    throw new Error('session/new 未返回 sessionId')
+    throw new Error('session/new did not return a sessionId')
   }
 
   return {
@@ -303,6 +355,7 @@ export async function requestSessionWithResources(
   method: string,
   params: Record<string, unknown>,
   sessionMeta?: Record<string, unknown>,
+  classifyError?: RuntimeErrorClassifier,
 ): Promise<{ result: Record<string, unknown>; nativeSessionAccepted: boolean }> {
   if (!sessionMeta) {
     return { result: (await request(method, params)) as Record<string, unknown>, nativeSessionAccepted: false }
@@ -313,12 +366,17 @@ export async function requestSessionWithResources(
       nativeSessionAccepted: true,
     }
   } catch (error) {
-    const rejected =
-      jsonRpcErrorCode(error) === -32602 ||
-      /native.*meta.*reject|unsupported.*(meta|systemPrompt)|unknown.*(meta|systemPrompt)/i.test(
-        errorMessage(error),
-      )
-    if (!rejected || isTransientAcpTransportError(error)) throw error
+    const classified = safeClassifyRuntimeError(classifyError, error, { stage: 'open_session', method })
+    const rejected = classified
+      ? classified.kind === 'unsupported_meta'
+      : jsonRpcErrorCode(error) === -32602 ||
+        /native.*meta.*reject|unsupported.*(meta|systemPrompt)|unknown.*(meta|systemPrompt)/i.test(
+          errorMessage(error),
+        )
+    const transient = classified
+      ? (classified.retryable ?? classified.kind === 'transient')
+      : isTransientAcpTransportError(error)
+    if (!rejected || transient) throw error
     return { result: (await request(method, params)) as Record<string, unknown>, nativeSessionAccepted: false }
   }
 }

@@ -23,6 +23,7 @@ import type { AcpSessionEventListener } from '../../../domain/session/session-ev
 import type {
   AcpRuntimePlugin,
   AgentInitializeResponse,
+  HostTerminalEnvOptions,
   ReadonlyRuntimeRegistryPort,
 } from '../../../ports'
 
@@ -31,6 +32,8 @@ export type { AcpClientCallbacks, AcpCreateSessionOptions, AcpPromptOptions }
 export interface AcpClientOptions extends AcpClientEngineOptions {
   /** Optional isolated runtime registry (defaults to built-in 10 runtimes). */
   runtimeRegistry?: ReadonlyRuntimeRegistryPort
+  /** Optional environment inheritance/filtering rules for ACP host terminals. */
+  terminalEnv?: HostTerminalEnvOptions
   /** Optional port overrides for custom host adapters or pure in-memory testing. */
   ports?: Partial<AcpClientEnginePorts>
 }
@@ -103,6 +106,7 @@ export class AcpClient {
     const ports = createDefaultAcpPorts({
       runtimeRegistry: options.runtimeRegistry,
       terminalOutputByteLimit: options.terminalOutputByteLimit,
+      terminalEnv: options.terminalEnv,
       overrides: options.ports,
     })
     this.engine = new AcpClientEngine(options, ports)

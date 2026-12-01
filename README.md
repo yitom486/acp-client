@@ -39,18 +39,44 @@
 
 ## 🤖 运行时与认证支持矩阵
 
-| 运行时 ID | 显示名称 | 本机凭据探测路径 / 环境变量 | 预检 / 启动特性 |
+| 运行时 ID | 显示名称 | 支持等级（Tier） | 本机凭据探测路径 / 环境变量 | 预检 / 启动特性 |
+| :--- | :--- | :--- | :--- | :--- |
+| `codex-acp` | ChatGPT | `tier1-verified` (`2.2.2`) | `~/.codex/auth.json` / 自定义供应商 API Key | 支持隔离 `CODEX_HOME` 生成 `config.toml` |
+| `opencode` | OpenCode | `tier1-verified` (`1.18.35`) | `$XDG_DATA_HOME/opencode/auth.json` | 遵循 XDG / `%LOCALAPPDATA%` 规范；已通过真实 ACP + 本地 mock 模型验收 |
+| `agy` | Antigravity (legacy bridge) | `tier1-verified` (`0.1.24–0.1.26`) | `@yitom/agy-acp-map` 桥接器 | `tryDirectSessionFirst` 免鉴权直通，保留旧会话 ID 与扩展 |
+| `claude` | Claude | `tier2-contract` (`0.91.0`) | `~/.claude.json` / `ANTHROPIC_API_KEY` | 自动复用本机 Claude Code CLI 登录态；扩展字段已通过契约与 mock 验收 |
+| `antigravity-cli` | Antigravity | `tier2-contract` | Antigravity CLI 登录态 (`agy acp`) | 自动探测 `PATH` 与 `~/.local/bin/agy`，支持配额探测与浏览器认证 |
+| `cursor-cli` | Cursor | `tier2-contract` | `CURSOR_API_KEY` / 系统 Keychain 登录态 | 自动探测 `%LOCALAPPDATA%\cursor-agent\agent.cmd` |
+| `deepseek` | DeepSeek | `tier2-contract` | `DEEPSEEK_API_KEY` / `~/.dsh/.credentials.yaml` | 缺 key 提前拦截判停，避免子进程秒退 |
+| `gemini` | Gemini | `experimental` | `~/.gemini/oauth_creds.json` / `GEMINI_API_KEY` | 自动探测 OAuth 凭证与系统 Key；原生规则入口仍待实测 |
+| `copilot` | Copilot | `experimental` | `~/.copilot/config.json` / `GH_TOKEN` | 自动提取 `loggedInUsers` 凭证列表 |
+| `opencode-v2` | OpenCode v2 | `experimental` | v2 SQLite 登录态 | 通过 `npx @opencode/cli acp` 启动；完整工具链待验收 |
+
+支持等级定义（同步暴露在 `AcpRuntimeInfo.supportTier` 与 Sidecar `runtimes/list` 中）：
+- `tier1-verified`：已在指定版本号上完成真实 ACP 桥接链路或本地模型闭环验收。
+- `tier2-contract`：完成协议契约、本地 mock / CLI 探测与单测验收，尚未完成全模型实机端到端回归。
+- `experimental`：提供基础连接与兼容层适配，尚待真实端到端验证。
+
+---
+
+## 📦 三级公共 API 导出
+
+| 导入入口 | 面向对象 | 稳定性承诺 | 主要导出内容 |
 | :--- | :--- | :--- | :--- |
-| `codex-acp` | ChatGPT | `~/.codex/auth.json` / 自定义供应商 API Key | 支持隔离 `CODEX_HOME` 生成 `config.toml` |
-| `claude` | Claude | `~/.claude.json` / `ANTHROPIC_API_KEY` | 自动复用本机 Claude Code CLI 登录态 |
-| `cursor-cli` | Cursor | `CURSOR_API_KEY` / 系统 Keychain 登录态 | 自动探测 `%LOCALAPPDATA%\cursor-agent\agent.cmd` |
-| `deepseek` | DeepSeek | `DEEPSEEK_API_KEY` | 缺 key 提前拦截判停，避免子进程秒退 |
-| `gemini` | Gemini | `~/.gemini/oauth_creds.json` / `GEMINI_API_KEY` | 自动探测 OAuth 凭证与系统 Key |
-| `copilot` | Copilot | `~/.copilot/config.json` / `GH_TOKEN` | 自动提取 `loggedInUsers` 凭证列表 |
-| `opencode` | OpenCode | `$XDG_DATA_HOME/opencode/auth.json` | 遵循 XDG / `%LOCALAPPDATA%` 规范 |
-| `opencode-v2` | OpenCode v2 | v2 SQLite 登录态 | 通过 `npx @opencode/cli acp` 启动 |
-| `antigravity-cli` | Antigravity | Antigravity CLI 登录态 (`agy acp`) | 自动探测 `PATH` 与 `~/.local/bin/agy`，支持配额探测与浏览器认证 |
-| `agy` | Antigravity (legacy bridge) | `@yitom/agy-acp-map` 桥接器 | `tryDirectSessionFirst` 免鉴权直通，保留旧会话 ID 与扩展 |
+| `@yitom/acp-client` | 普通 SDK 宿主 | **高（Core）** | `AcpClient`、`AcpSessionHandle`、域契约类型、事件/能力/权限/块辅助函数、`McpConnectionHealth`、`AcpMcpSessionRecovery`、只读运行时列表（`BUILTIN_ACP_RUNTIMES`、`DEFAULT_RUNTIME_REGISTRY`） |
+| `@yitom/acp-client/plugin` | 插件作者 / 自定义 Port 集成方 | **较高（Extension）** | `AcpRuntimePlugin`、`createRuntimeRegistry`、`createBuiltinRuntimeRegistry`、`getRuntimePlugin`、`AcpClientEngine`、`createDefaultAcpPorts`、认证与资源辅助工具 |
+| `@yitom/acp-client/internal` | 仓库内部 / 深度调试 | **不承诺稳定（Internal）** | 底层 Node I/O 适配器（`acpReadTextFile`、`AcpTerminalManager`、`spawnAgentProcess`）、SDK 传输层与各内置运行时插件模块 |
+
+---
+
+## 🔒 安全模型与信任边界
+
+`@yitom/acp-client` 是面向**本地可信 Agent 运行时**的客户端生命周期管理工具，**不是进程或操作系统级隔离沙箱**（Agent CLI 子进程自身的本地访问仍受其自身权限策略与操作系统限制；如需多租户或不可信代码隔离，请在容器或 VM 中运行）。
+
+对 Agent 通过 ACP 协议向宿主发起的回调，SDK 提供以下明确边界：
+- **文件系统（`fs/read_text_file` / `fs/write_text_file`）**：读写前均先执行 `realpath` 祖先与目标路径校验，阻止工作区内符号链接、Windows junction 及悬空软链逃逸；文本读取采用受控分块读取（不整文件读入内存再截断）并配合 `StringDecoder` 安全截断，防止大文件内存溢出与 UTF-8 多字节截断乱码；受限扩展名同时对解析后的真实路径复检。
+- **无头终端（`terminal/create`）**：`cwd` 必须通过 `realpath` 校验且落于 `workspaceRoot` 内；默认继承宿主环境变量（`policy: 'inherit'`），可通过 `terminalEnv` 配置 `policy: 'minimal'`（仅保留基础系统/Shell 变量）、`allowedEnvKeys`、`blockedEnvKeys` 或 `envFilter` 收口子进程环境变量。
+- **宿主能力开关（`hostCapabilities`）**：在 ACP `initialize` 握手声明并由传输层强制拒绝已禁用的文件读写、终端或表单/URL 交互提问回调（JSON-RPC `-32601`）。
 
 ---
 
@@ -141,37 +167,12 @@ bun run build
 bun run examples/standalone-acp-demo.ts
 ```
 
-资源接口当前为未发布试点：规则准备与会话应用分开记录；已有磁盘配置保守回退；skillsFound 仅 SDK 文件扫描，尚无原生技能挂载或通用兼容提示词注入。详见 docs/api-reference.md 第 5 节。
+### 应用资源、版本验收与特定运行时说明
 
-应用资源跨运行时验收：OpenCode 1.18.35 已通过真实 ACP + 本地 mock 模型 + 技能 MCP 两轮链路，复跑脚本为 `scripts/smoke-opencode-resources.mjs`；2.0.6 完整链路仍待验，详见 `docs/api-reference.md` 支持矩阵。
-
-原生资源策略见 `src/adapters/driven/resources/runtime-bindings.ts` / `docs/api-reference.md §5`：OpenCode 1.18.35 已验证原生 system 规则、native skill 和 MCP；Claude 0.91.0 已接官方原生会话扩展（仅源码契约+mock 验收）；其余运行时明确兼容，不自动迁移认证 HOME。
-
-会话专属配置环境：`resources: { directory, configurationScope: 'session' }`。仅替换子进程原生配置根，生成规则/纯文档技能、断开清理；不复制用户认证。各运行时通过插件的 `sessionConfigLayout` 声明布局，实现与测试见 `src/adapters/driven/resources/session-config.ts`。
-
-### Agent 启动方式
-
-Codex、Claude 和 DeepSeek 的启动命令会解析各自发布包的 `latest`，OpenCode v2 由 npm 启动。Antigravity、Gemini、Copilot、Cursor 和 `opencode` 入口使用宿主安装的 CLI。握手使用 ACP v1。
-
-需要安装包时，在 GitHub Actions 手动运行 `CI & Publish`。测试通过后，Artifacts 中的 `acp-client-npm-package` 包含 npm `.tgz`。
-
-### Antigravity CLI
-
-Use `new AcpClient({ runtime: 'antigravity-cli', workspaceRoot })` to start Google's `agy acp` (auto-resolved from `PATH` or `~/.local/bin/agy`, and `%LOCALAPPDATA%\antigravity\agy.exe` / `%USERPROFILE%\.local\bin\agy.exe` on Windows). If the host needs extra flags or a custom path, pass a runtime object with an explicit `command` and `args` (explicit custom runtimes are never overwritten by `resolveSpawnCommand`). The `probeQuota` / `session.getQuota()` interface is reserved and currently returns `null` until Google exposes official quota reporting in `agy acp` (passive `RESOURCE_EXHAUSTED` signals from `session/update` are still captured by `QuotaCache`). The sidecar accepts the same runtime ID in `client/connect`.
-
-For session-supplied HTTP MCP servers, include `--process-per-session` in the runtime arguments.
-
-Call `createSession()` after `connect()` to reuse the CLI's cached sign-in. When the server requires sign-in, the SDK returns `UNAUTHORIZED`. Let the user select an advertised browser method from `init.authMethods`, call `client.authenticate(methodId)` (sidecar `client/authenticate`), and retry. For terminal login, run `agy acp --login` interactively and reconnect. Google stores the credentials through its CLI. See the [official ACP setup](https://antigravity.google/docs/ide/extensions/acp/#authentication).
-
-The CLI sends ACP permission requests when its policy requires review. Display the agent's choices and return the exact option ID the user selected. The sidecar sends `permission/request` with `requestId`, `sessionId`, `toolCall` and `options`. Reply via `permission/respond` with `{ requestId, outcome: { outcome: 'selected', optionId } }`. Dismissing the prompt uses `{ outcome: 'cancelled' }` as its outcome. Cancellation, timeout and connection changes emit `permission/cancelled` so the host can dismiss stale prompts. SDK hosts receive an `AbortSignal` for the same purpose. See the [CLI permission settings](https://antigravity.google/docs/cli-permissions) to configure which operations require review.
-
-Keep the `agy` runtime ID for sessions created by `@yitom/agy-acp-map` and for its resource extension. Keep session IDs paired with their runtime when saving history.
-
-### Antigravity bridge session resources
-
-With `@yitom/agy-acp-map` 0.1.24 / 0.1.25 / 0.1.26, `resources.directory` is delivered through the bridge session extension `_meta.appResources.directory`. Rules, native Skills and session MCP live in a private temporary additional workspace; cwd, global configuration and authentication remain unchanged. Close/delete/orderly shutdown remove the temporary workspace. Unknown bridge versions keep compatibility guidance and the app-skills MCP fallback. This extension is bridge-specific, not a standard ACP configuration-home API. `configurationScope: "session"` also supports agy; its configuration report remains conservative until the bridge accepts the session extension.
-
-Normal disconnect closes owned sessions on agents advertising `sessionCapabilities.close` before terminating the transport/process. Requests are bounded to two seconds; failures are logged and teardown continues. This permits session resource cleanup on Windows as well.
+- **应用资源与隔离配置**：宿主传入 `resources: { directory }`（默认 `overlay` 模式，或 `configurationScope: 'session'` 启用每连接独占临时配置根）。OpenCode `1.18.35` 已通过 `scripts/smoke-opencode-resources.mjs` 真实 ACP + 本地 mock 模型验收；Codex `2.2.2`、Claude `0.91.0`、Antigravity 桥接 `0.1.24–0.1.26` 等详细矩阵与限制见 [API 参考：应用资源目录与支持矩阵](./docs/api-reference.md#5-应用资源目录单目录接口)。
+- **Agent 启动与分发**：Codex、Claude 与 DeepSeek 解析各自发布包（`@latest`），OpenCode v2 由 npm 启动；Antigravity、Gemini、Copilot、Cursor 与 `opencode` 使用宿主已安装的 CLI，握手采用 ACP v1。可通过 GitHub Actions 手动运行 `CI & Publish` 获取预打包的 `acp-client-npm-package` `.tgz`。
+- **Antigravity CLI 与历史桥接**：原生 `antigravity-cli`（`agy acp`）支持缓存凭据直连及 `client.authenticate(methodId)` / `agy acp --login` 登录，HTTP MCP 服务需在运行参数附带 `--process-per-session`；权限审批通过 `permission/request` 与 `permission/respond`（SDK 为 `onPermissionRequest` + `AbortSignal`）流转。旧会话与 `_meta.appResources.directory` 桥接扩展请继续使用 `agy` 运行时 ID，详见 [API 参考](./docs/api-reference.md)。
+- **优雅断开清理**：正常 `disconnect()` 会在终止进程前对声明了 `sessionCapabilities.close` 的 Agent 发送限时 2 秒的 `session/close`，以便 Windows 等平台释放会话临时资源。
 
 ## MCP 长会话恢复
 

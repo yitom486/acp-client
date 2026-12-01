@@ -28,8 +28,8 @@ export class ClientSessionEvents {
     }
   }
 
-  onUpdate(params: Record<string, unknown>): void {
-    const event = normalizeSessionUpdate(params)
+  onUpdate(params: Record<string, unknown>, options?: { isReplay?: boolean }): void {
+    const event = normalizeSessionUpdate(params, options)
     if (event) this.emit(event)
     this.config.callbacks.onSessionUpdate?.(params)
   }

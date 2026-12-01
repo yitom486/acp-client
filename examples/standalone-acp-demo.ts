@@ -5,14 +5,15 @@
  * 运行方式：
  *   bun run packages/acp/examples/standalone-acp-demo.ts
  */
-import { AcpClient, getAcpRuntimeAdapter, BUILTIN_ACP_RUNTIMES } from '../src'
+import { AcpClient, BUILTIN_ACP_RUNTIMES } from '../src'
+import { getRuntimePlugin } from '../src/plugin'
 
 async function main() {
   console.log('=== 支持的 ACP 运行时列表 ===')
   for (const runtime of BUILTIN_ACP_RUNTIMES) {
-    const adapter = getAcpRuntimeAdapter(runtime.id)
-    const auth = adapter.probeAuth()
-    console.log(`- [${runtime.id}] ${runtime.name} (已登录状态: ${auth.looksLoggedIn})`)
+    const plugin = getRuntimePlugin(runtime.id)
+    const auth = plugin.auth?.probeAuth?.()
+    console.log(`- [${runtime.id}] ${runtime.name} (已登录状态: ${Boolean(auth?.looksLoggedIn)})`)
   }
 
   console.log('\n=== 初始化 Headless ACP Client ===')
@@ -48,7 +49,7 @@ async function main() {
   // if (connectResult.ok) {
   //   const sessionResult = await client.createSession()
   //   if (sessionResult.ok) {
-  //     const session = sessionResult.data
+  //     const session = sessionResult.value
   //     await session.prompt('请帮我分析当前目录结构')
   //   }
   // }

@@ -80,6 +80,7 @@ export const antigravityCliRuntimePlugin: AcpRuntimePlugin = {
     command: isWindowsPlatform() ? 'agy.exe' : 'agy',
     args: ['acp'],
     requiredEnvKeys: [],
+    supportTier: 'tier2-contract',
   },
   auth: {
     probeAuth: () => emptyAcpAuthPreflight(),

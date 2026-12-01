@@ -55,6 +55,8 @@ export const claudeRuntimePlugin: AcpRuntimePlugin = {
     command: 'bunx',
     args: ['-y', `${CLAUDE_ACP_NPM_PACKAGE}@latest`],
     requiredEnvKeys: ['ANTHROPIC_API_KEY'],
+    supportTier: 'tier2-contract',
+    verifiedVersions: ['0.91.0'],
   },
   auth: {
     probeAuth: () => probeClaudeAuth(),

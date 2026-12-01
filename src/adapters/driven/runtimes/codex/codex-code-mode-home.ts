@@ -47,7 +47,7 @@ const APP_CODEX_HOME_DIR = 'codex-home'
  *
  * Resolution order (no machine-specific path is hardcoded):
  * 1. `ACP_CODEX_HOME` — a full target directory;
- * 2. `<base>/codex-home`, where base is the argument or `ACP_STUDIO_HOME`;
+ * 2. `<base>/codex-home`, where base is the argument or `ACP_DATA_DIR`;
  * 3. `<user home>/.acp-client/codex-home`.
  */
 export function resolveAppCodexHome(
@@ -56,7 +56,7 @@ export function resolveAppCodexHome(
 ): string {
   const explicit = env.ACP_CODEX_HOME?.trim()
   if (explicit) return explicit
-  const base = baseDir?.trim() || env.ACP_STUDIO_HOME?.trim()
+  const base = baseDir?.trim() || env.ACP_DATA_DIR?.trim()
   if (base) return join(base, APP_CODEX_HOME_DIR)
   return join(homedir(), APP_HOME_DIR, APP_CODEX_HOME_DIR)
 }

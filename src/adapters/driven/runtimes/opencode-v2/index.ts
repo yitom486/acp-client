@@ -14,6 +14,7 @@ export const opencodeV2RuntimePlugin: AcpRuntimePlugin = {
     command: 'npx',
     args: ['-y', OPENCODE_CLI_NPM_PACKAGE, 'acp'],
     requiredEnvKeys: [],
+    supportTier: 'experimental',
   },
   auth: {
     probeAuth: () => probeOpencodeAuth(),

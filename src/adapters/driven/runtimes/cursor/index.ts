@@ -129,7 +129,7 @@ export function buildCursorMissingCliMessage(overrides?: CursorPathOverrides): s
  * `%APPDATA%\Cursor\User\globalStorage\storage.json`（旧 App 落盘 hint）。
  * auth.json 命中条件：存在且非空可解析且顶层 accessToken / refreshToken
  * 任一非空；storage.json 命中条件：存在且非空可解析为非空对象（hint 级别）。
- * 教训（Daintree）：新版 token 可能进 OS keychain，文件未命中不断言未登录，
+ * 说明：新版 token 可能存于 OS keychain，文件未命中不断言未登录，
  * 由 gate 侧 tryDirectSessionFirst 兜底直连试一次。
  */
 function pickEnv(env: NodeJS.ProcessEnv | undefined, key: string): string {
@@ -268,6 +268,7 @@ export const cursorRuntimePlugin: AcpRuntimePlugin = {
     command: isWindowsPlatform() ? 'agent.cmd' : 'agent',
     args: ['acp'],
     requiredEnvKeys: [],
+    supportTier: 'tier2-contract',
   },
   auth: {
     probeAuth: () => probeCursorAuth(),

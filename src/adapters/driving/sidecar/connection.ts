@@ -1,4 +1,5 @@
 import type { AcpConnectionStatus } from '../../../domain/contracts'
+import type { HostTerminalEnvOptions, HostTerminalEnvPolicy } from '../../../ports'
 import { ACP_CLIENT_VERSION } from '../../../version'
 import { AcpClient } from '../sdk/acp-client'
 import { SidecarElicitations } from './elicitations'
@@ -50,9 +51,31 @@ export class SidecarConnection {
         quotaCacheTtlMs,
         maxReadBytes,
         terminalOutputByteLimit,
+        terminalEnv,
         hostCapabilities,
         resources,
       } = params ?? {}
+      const sanitizeStringList = (value: unknown): string[] | undefined =>
+        Array.isArray(value)
+          ? value.filter((item): item is string => typeof item === 'string' && item.trim().length > 0)
+          : undefined
+      const rawTerminalEnv =
+        terminalEnv && typeof terminalEnv === 'object' && !Array.isArray(terminalEnv)
+          ? (terminalEnv as Record<string, unknown>)
+          : undefined
+      const policy: HostTerminalEnvPolicy | undefined =
+        rawTerminalEnv?.policy === 'inherit' || rawTerminalEnv?.policy === 'minimal'
+          ? rawTerminalEnv.policy
+          : undefined
+      const allowedEnvKeys = sanitizeStringList(rawTerminalEnv?.allowedEnvKeys)
+      const blockedEnvKeys = sanitizeStringList(rawTerminalEnv?.blockedEnvKeys)
+      const sanitizedTerminalEnv: HostTerminalEnvOptions | undefined = rawTerminalEnv
+        ? {
+            ...(policy ? { policy } : {}),
+            ...(allowedEnvKeys ? { allowedEnvKeys } : {}),
+            ...(blockedEnvKeys ? { blockedEnvKeys } : {}),
+          }
+        : undefined
       const effectivePermissionTimeoutMs =
         typeof permissionTimeoutMs === 'number' && Number.isFinite(permissionTimeoutMs) && permissionTimeoutMs >= 0
           ? permissionTimeoutMs
@@ -83,6 +106,7 @@ export class SidecarConnection {
         quotaCacheTtlMs,
         maxReadBytes,
         terminalOutputByteLimit,
+        terminalEnv: sanitizedTerminalEnv,
         hostCapabilities,
         resources,
         callbacks: {

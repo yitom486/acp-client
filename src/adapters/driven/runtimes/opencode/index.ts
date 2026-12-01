@@ -69,6 +69,8 @@ export const opencodeRuntimePlugin: AcpRuntimePlugin = {
     command: isWindowsPlatform() ? 'opencode.exe' : 'opencode',
     args: ['acp'],
     requiredEnvKeys: [],
+    supportTier: 'tier1-verified',
+    verifiedVersions: ['1.18.35'],
   },
   auth: {
     probeAuth: () => probeOpencodeAuth(),

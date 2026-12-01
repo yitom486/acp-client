@@ -85,7 +85,7 @@ export class ClientResources {
           skillsFound: [],
           reason: 'prepare-failed',
         }
-        this.config.callbacks.onLog?.('warn', '应用资源准备失败，已回退兼容', {
+        this.config.callbacks.onLog?.('warn', 'Application resource preparation failed; falling back to compatibility mode', {
           error: error instanceof Error ? error.message : String(error),
         })
       }
@@ -129,7 +129,7 @@ export class ClientResources {
     if (this.config.resourcesDir && this.config.attachSkillsMcp) {
       const descriptor = this.port.buildSkillsMcpServer(this.config.resourcesDir)
       if (!descriptor) {
-        this.config.callbacks.onLog?.('warn', '技能 MCP 描述符构建失败，本次会话无技能 MCP')
+        this.config.callbacks.onLog?.('warn', 'Failed to build app skills MCP descriptor; proceeding without skills MCP')
       } else {
         const callerNames = new Set<string>()
         for (const entry of mcpServers) {
@@ -142,7 +142,7 @@ export class ClientResources {
           }
         }
         if (callerNames.has(descriptor.name)) {
-          this.config.callbacks.onLog?.('warn', '调用方已有同名技能 MCP 服务，保留调用方版本', {
+          this.config.callbacks.onLog?.('warn', 'Caller already provided an MCP server with the same name; keeping caller definition', {
             name: descriptor.name,
           })
         } else {

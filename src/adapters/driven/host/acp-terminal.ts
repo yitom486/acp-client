@@ -1,9 +1,10 @@
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
-import { assertPathInsideWorkspace } from './acp-fs'
+import { assertRealPathInsideWorkspaceSync } from './acp-fs'
 import { appendTerminalOutput } from '../../../domain/transport/terminal-output-buffer'
 import type {
   CreateHostTerminalParams,
+  HostTerminalEnvOptions,
   HostTerminalExitStatus,
   HostTerminalOutputSnapshot,
   HostTerminalPort,
@@ -11,8 +12,37 @@ import type {
 
 export const ACP_TERMINAL_DEFAULT_OUTPUT_BYTE_LIMIT = 1_048_576
 
+const MINIMAL_TERMINAL_ENV_KEYS = new Set([
+  'PATH',
+  'PATHEXT',
+  'HOME',
+  'USERPROFILE',
+  'HOMEDRIVE',
+  'HOMEPATH',
+  'LANG',
+  'LC_ALL',
+  'LC_CTYPE',
+  'TERM',
+  'TMP',
+  'TEMP',
+  'TMPDIR',
+  'SYSTEMROOT',
+  'COMSPEC',
+  'WINDIR',
+  'APPDATA',
+  'LOCALAPPDATA',
+  'XDG_CONFIG_HOME',
+  'XDG_DATA_HOME',
+  'XDG_CACHE_HOME',
+  'XDG_STATE_HOME',
+  'SHELL',
+  'USER',
+  'LOGNAME',
+])
+
 export interface AcpTerminalManagerOptions {
   defaultOutputByteLimit?: number
+  env?: HostTerminalEnvOptions
   onActivity?: (sessionId: string) => void
 }
 
@@ -51,14 +81,41 @@ interface TerminalRecord {
 }
 
 function resolveCwd(cwd: string | undefined, workspaceRoot: string): string {
-  if (!cwd?.trim()) return assertPathInsideWorkspace(workspaceRoot, workspaceRoot)
-  return assertPathInsideWorkspace(cwd, workspaceRoot)
+  if (!cwd?.trim()) return assertRealPathInsideWorkspaceSync(workspaceRoot, workspaceRoot)
+  return assertRealPathInsideWorkspaceSync(cwd, workspaceRoot)
+}
+
+function buildKeySet(keys: readonly string[] | undefined, caseInsensitive: boolean): Set<string> {
+  const set = new Set<string>()
+  if (!keys) return set
+  for (const key of keys) {
+    const trimmed = key.trim()
+    if (!trimmed) continue
+    set.add(caseInsensitive ? trimmed.toUpperCase() : trimmed)
+  }
+  return set
 }
 
 function buildEnv(
   extra: Array<{ name: string; value: string }> | undefined,
+  envOptions?: HostTerminalEnvOptions,
 ): NodeJS.ProcessEnv {
-  const env: NodeJS.ProcessEnv = { ...process.env }
+  const caseInsensitive = process.platform === 'win32'
+  const normalizeKey = (key: string) => (caseInsensitive ? key.toUpperCase() : key)
+  const blocked = buildKeySet(envOptions?.blockedEnvKeys, caseInsensitive)
+  const allowed = buildKeySet(envOptions?.allowedEnvKeys, caseInsensitive)
+  const minimal = envOptions?.policy === 'minimal'
+
+  const env: NodeJS.ProcessEnv = {}
+  for (const [key, value] of Object.entries(process.env)) {
+    if (value === undefined) continue
+    const norm = normalizeKey(key)
+    if (blocked.has(norm)) continue
+    if (minimal && !MINIMAL_TERMINAL_ENV_KEYS.has(norm) && !allowed.has(norm)) continue
+    if (envOptions?.envFilter && !envOptions.envFilter(key, value)) continue
+    env[key] = value
+  }
+
   if (!extra) return env
   for (const row of extra) {
     if (!row.name) continue
@@ -71,6 +128,7 @@ function buildEnv(
 export class AcpTerminalManager {
   private terminals = new Map<string, TerminalRecord>()
   private readonly defaultOutputByteLimit: number
+  private readonly envOptions?: HostTerminalEnvOptions
   private readonly onActivity?: (sessionId: string) => void
 
   constructor(options?: AcpTerminalManagerOptions) {
@@ -78,6 +136,7 @@ export class AcpTerminalManager {
       typeof options?.defaultOutputByteLimit === 'number' && options.defaultOutputByteLimit > 0
         ? options.defaultOutputByteLimit
         : ACP_TERMINAL_DEFAULT_OUTPUT_BYTE_LIMIT
+    this.envOptions = options?.env
     this.onActivity = options?.onActivity
   }
 
@@ -93,7 +152,7 @@ export class AcpTerminalManager {
 
     const child = spawn(command, params.args ?? [], {
       cwd,
-      env: buildEnv(params.env),
+      env: buildEnv(params.env, this.envOptions),
       windowsHide: true,
       shell: false,
       stdio: ['ignore', 'pipe', 'pipe'],

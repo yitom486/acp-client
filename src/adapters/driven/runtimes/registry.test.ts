@@ -75,6 +75,7 @@ describe('RuntimeRegistry & AcpRuntimePlugin architecture', () => {
       expect(typeof runtime.description).toBe('string')
       expect(typeof runtime.authHint).toBe('string')
       expect(Array.isArray(runtime.requiredEnvKeys)).toBe(true)
+      expect(['tier1-verified', 'tier2-contract', 'experimental']).toContain(runtime.supportTier)
 
       const plugin = getRuntimePlugin(runtime.id)
       expect(plugin.id).toBe(runtime.id)
@@ -82,6 +83,18 @@ describe('RuntimeRegistry & AcpRuntimePlugin architecture', () => {
       expect(typeof plugin.auth?.probeAuth).toBe('function')
       expect(typeof plugin.auth!.probeAuth!().looksLoggedIn).toBe('boolean')
     }
+
+    expect(DEFAULT_RUNTIME_REGISTRY.findManifest('codex-acp')).toMatchObject({
+      supportTier: 'tier1-verified',
+      verifiedVersions: ['2.2.2'],
+    })
+    expect(DEFAULT_RUNTIME_REGISTRY.findManifest('claude')).toMatchObject({
+      supportTier: 'tier2-contract',
+      verifiedVersions: ['0.91.0'],
+    })
+    expect(DEFAULT_RUNTIME_REGISTRY.findManifest('gemini')).toMatchObject({
+      supportTier: 'experimental',
+    })
   })
 
   it('resolves aliases (cursor -> cursor-cli) and falls back cleanly for unknown ids', () => {

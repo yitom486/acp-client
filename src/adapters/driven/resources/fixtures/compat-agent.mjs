@@ -60,7 +60,7 @@ createInterface({ input: process.stdin }).on('line', (line) => {
         describe: {
           codexConfigHasHost: (process.env.CODEX_CONFIG || '').includes('HOST_RULES_MARKER'),
           configEnv: Object.fromEntries(['CODEX_HOME','CLAUDE_CONFIG_DIR','GEMINI_CLI_HOME','COPILOT_HOME','CURSOR_CONFIG_DIR','XDG_CONFIG_HOME'].map(k=>[k,process.env[k]||null])),
-          extraEnvSeen: process.env.MONTREE_COMPAT_PROBE_ENV || null,
+          extraEnvSeen: process.env.ACP_COMPAT_PROBE_ENV || null,
           news: state.news,
           prompts: state.prompts,
         },

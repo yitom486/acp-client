@@ -86,6 +86,7 @@ export const deepseekRuntimePlugin: AcpRuntimePlugin = {
     command: 'bunx',
     args: ['-y', `${DEEPSEEK_DSH_NPM_PACKAGE}@latest`, '--profile', 'acp'],
     requiredEnvKeys: ['DEEPSEEK_API_KEY'],
+    supportTier: 'tier2-contract',
   },
   auth: {
     probeAuth: () => probeDeepseekAuth(),

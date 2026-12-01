@@ -49,7 +49,31 @@ describe('AcpClient Headless SDK', () => {
         runtime: 'unknown-agent-xyz',
         workspaceRoot: process.cwd(),
       })
-    }).toThrow('未知或未注册的 ACP 运行时模板: unknown-agent-xyz')
+    }).toThrow('Unknown or unregistered ACP runtime: unknown-agent-xyz')
+  })
+
+  it('校验裸 AcpRuntimeInfo 并保留自定义命令与插件 manifest 一致性', () => {
+    expect(() => {
+      new AcpClient({
+        runtime: { id: 'broken', command: '', args: [] } as never,
+        workspaceRoot: process.cwd(),
+      })
+    }).toThrow(TypeError)
+
+    const bare = new AcpClient({
+      runtime: {
+        id: 'custom-unregistered',
+        name: 'Custom',
+        description: 'Custom binary',
+        command: '/opt/custom-agent',
+        args: ['--acp'],
+        requiredEnvKeys: [],
+      },
+      workspaceRoot: process.cwd(),
+    })
+    expect(bare.runtimePlugin.id).toBe('custom-unregistered')
+    expect(bare.runtimePlugin.manifest.command).toBe('/opt/custom-agent')
+    expect(bare.runtimePlugin.manifest.args).toEqual(['--acp'])
   })
 
   it('reuses cached auth and offers explicit ACP authentication when required', async () => {

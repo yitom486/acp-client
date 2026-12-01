@@ -24,6 +24,8 @@ export const agyRuntimePlugin: AcpRuntimePlugin = {
     command: 'bunx',
     args: ['-y', `${AGY_ACP_NPM_PACKAGE}@latest`],
     requiredEnvKeys: [],
+    supportTier: 'tier1-verified',
+    verifiedVersions: ['0.1.24', '0.1.25', '0.1.26'],
   },
   auth: {
     probeAuth: () => probeAgyAuth(),

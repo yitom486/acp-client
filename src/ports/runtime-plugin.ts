@@ -2,8 +2,11 @@ import type {
   AcpAgentQuota,
   AcpAuthMethod,
   AcpAuthPreflight,
+  AcpErrorNextAction,
+  AcpErrorStage,
   AcpProxySettings,
   AcpRuntimeInfo,
+  AppErrorCode,
   AppResourceCapability,
   AppResourcePrep,
   NativeEligibility,
@@ -66,6 +69,34 @@ export interface RuntimeCustomProviderResult {
   isCustom: boolean
 }
 
+export type RuntimeErrorKind =
+  | 'auth_required'
+  | 'transient'
+  | 'unsupported_meta'
+  | 'rate_limited'
+  | 'protocol'
+
+export interface RuntimeErrorContext {
+  stage: AcpErrorStage
+  method?: string
+}
+
+export interface RuntimeErrorClassification {
+  kind: RuntimeErrorKind
+  code?: AppErrorCode
+  retryable?: boolean
+  nextAction?: AcpErrorNextAction
+}
+
+export type RuntimeErrorClassifier = (
+  error: unknown,
+  context: RuntimeErrorContext,
+) => RuntimeErrorClassification | undefined
+
+export interface RuntimeErrorCapability {
+  classifyError?: RuntimeErrorClassifier
+}
+
 /**
  * Self-contained ACP runtime plugin (Driven Adapter port).
  *
@@ -81,6 +112,7 @@ export interface AcpRuntimePlugin {
   readonly spawn?: RuntimeSpawnCapability
   readonly resources?: RuntimeResourceCapability
   readonly quota?: RuntimeQuotaCapability
+  readonly errors?: RuntimeErrorCapability
   readonly getCustomProvider?: () => Promise<RuntimeCustomProviderResult>
 }
 

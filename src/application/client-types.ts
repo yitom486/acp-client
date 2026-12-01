@@ -39,6 +39,8 @@ export interface AcpCreateSessionOptions {
   mcpServers?: unknown[]
   mcpHealth?: AcpMcpHealthMonitor
   codeMode?: AcpCodeMode
+  /** When true, drop historical session/update notifications replayed during session/load for this session. Default false (replayed events are emitted with isReplay: true). */
+  suppressReplayUpdates?: boolean
 }
 
 export interface AcpSessionOpened {

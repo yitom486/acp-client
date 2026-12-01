@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type { AcpClientEnginePorts } from '../application'
-import type { ReadonlyRuntimeRegistryPort } from '../ports'
+import type { HostTerminalEnvOptions, ReadonlyRuntimeRegistryPort } from '../ports'
 import { ACP_FS_MAX_READ_BYTES, createNodeHostFs } from '../adapters/driven/host/acp-fs'
 import { getDefaultAgentDataDir } from '../adapters/driven/host/acp-paths'
 import { createFsProxySettingsStore } from '../adapters/driven/host/acp-proxy-service'
@@ -14,9 +14,20 @@ import { DEFAULT_RUNTIME_REGISTRY } from '../adapters/driven/runtimes/registry'
 import { createSdkTransportAdapter } from '../adapters/driven/transport/sdk-client'
 import { ACP_CLIENT_VERSION } from '../version'
 
+export {
+  APP_RESOURCE_CAPABILITIES,
+  BUILTIN_ACP_RUNTIMES,
+  DEFAULT_RUNTIME_REGISTRY,
+  NATIVE_ELIGIBLE_BRIDGE_VERSIONS,
+  getAcpRuntime,
+  getDefaultAcpRuntime,
+  listAcpRuntimes,
+} from '../adapters/driven/runtimes/registry'
+
 export interface DefaultPortsOptions {
   runtimeRegistry?: ReadonlyRuntimeRegistryPort
   terminalOutputByteLimit?: number
+  terminalEnv?: HostTerminalEnvOptions
   overrides?: Partial<AcpClientEnginePorts>
 }
 
@@ -39,6 +50,7 @@ export function createDefaultAcpPorts(options?: DefaultPortsOptions): AcpClientE
       createTerminals: (onActivity) =>
         new AcpTerminalManager({
           defaultOutputByteLimit: terminalByteLimit,
+          env: options?.terminalEnv,
           onActivity,
         }),
     }),

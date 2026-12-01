@@ -14,7 +14,8 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { AcpClient, getAcpRuntimeAdapter, readAppResourcesDir } from '../src'
+import { AcpClient } from '../src'
+import { getRuntimePlugin, readAppResourcesDir } from '../src/plugin'
 
 const here = dirname(fileURLToPath(import.meta.url))
 const args = process.argv.slice(2)
@@ -89,8 +90,8 @@ async function mockLifecycle(): Promise<void> {
 }
 
 async function realLifecycle(): Promise<void> {
-  const adapter = getAcpRuntimeAdapter('codex-acp')
-  console.log('adapter:', adapter.id, '| supportedBridgeVersions:', adapter.supportedBridgeVersions ?? '(none declared)')
+  const plugin = getRuntimePlugin('codex-acp')
+  console.log('plugin:', plugin.id, '| supportedBridgeVersions:', plugin.resources?.supportedBridgeVersions ?? '(none declared)')
   const client = new AcpClient({
     runtime: 'codex-acp',
     workspaceRoot: process.cwd(),

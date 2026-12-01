@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-01
+
 ### Added
 - **ACP v1 protocol parity**: Added `elicitation/create` (form & URL), `elicitation/complete`, `logout`, `session/set_mode`, and extended `ContentBlock` prompt inputs (`text`, `image`, `audio`, `resource_link`, `resource`) across SDK and `acp-engine` Sidecar.
 - **Three-tier package exports**: Split package exports into `@yitom/acp-client` (Core API), `@yitom/acp-client/plugin` (Extension API for runtime plugins & custom ports), and `@yitom/acp-client/internal` (unstable low-level Node adapters).
@@ -24,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Standardized runtime resolution in `resolveClientConfiguration`: validates custom `AcpRuntimeInfo` / `AcpRuntimePlugin` shapes, keeps bare `AcpRuntimeInfo` manifests self-consistent, and avoids overwriting explicit command/args overrides when cloning a registered plugin.
 - Unified application-layer error and log messages in `src/application/` to English and changed overlapping `connect()` errors from `ACP_PROTOCOL_ERROR` to `INVALID_STATE` (`nextAction: 'wait'`).
 - Removed remaining downstream app identifiers (`inkdown-custom`, `INKDOWN_PROVIDER_API_KEY`, `ACP_STUDIO_HOME`, and test fixture references) in favor of neutral `ACP_*` naming (`ACP_CUSTOM_PROVIDER_ID`, `ACP_CUSTOM_PROVIDER_API_KEY`, `ACP_DATA_DIR`).
+
+### Fixed
+- **Windows Antigravity CLI detection**: Detect official Windows install path `%LOCALAPPDATA%\agy\bin\agy.exe` ahead of legacy `%LOCALAPPDATA%\antigravity\agy.exe` in `resolveAntigravityCliCommand`.
 
 ## [0.2.2] - 2026-11-30
 

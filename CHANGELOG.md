@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.3] - 2026-12-02
+
+### Changed
+- **CI publish reliability**: Split the `macos-latest` test check into an independent non-blocking job so GitHub hosted macOS runner capacity shortages do not stall npm releases (Ubuntu 24/26 and Windows 24 remain required publish gates). Includes all `0.3.2` additions (`trustedMcpTools`, `setTrustedMcpTools`, and session `modes` exposure), as `0.3.2` was skipped on npm due to macOS runner queue exhaustion.
+
 ## [0.3.2] - 2026-12-02
 
 ### Added

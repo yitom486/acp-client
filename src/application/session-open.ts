@@ -1,4 +1,9 @@
-import type { AcpSessionRestoreAttempt, AcpSessionRestoreMethod, AcpSessionRestorePolicy } from '../domain/contracts'
+import type {
+  AcpSessionModes,
+  AcpSessionRestoreAttempt,
+  AcpSessionRestoreMethod,
+  AcpSessionRestorePolicy,
+} from '../domain/contracts'
 import { mergeTopLevelModelsIntoConfigOptions } from '../domain/session/config-options'
 import type {
   AcpRpcRequest,
@@ -33,6 +38,7 @@ export interface RestoreOrCreateSessionResult {
   recoveredToolOutputs?: Array<{ toolCallId: string; text: string }>
   nativeSessionAccepted: boolean
   sessionId: string
+  modes?: AcpSessionModes
   configOptions: unknown
   restoreMethod: AcpSessionRestoreMethod
   sessionRestored: boolean
@@ -280,12 +286,38 @@ export async function restoreOrCreateAcpSession(
   const withModelsFallback = (result: Record<string, unknown>): unknown =>
     mergeTopLevelModelsIntoConfigOptions(result.configOptions, result)
 
+  const extractModes = (result: Record<string, unknown>): AcpSessionModes | undefined => {
+    const raw = result.modes
+    if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+    const obj = raw as Record<string, unknown>
+    const currentModeId = typeof obj.currentModeId === 'string' && obj.currentModeId.trim() ? obj.currentModeId : undefined
+    const availableModes = Array.isArray(obj.availableModes)
+      ? obj.availableModes.flatMap((entry) => {
+          if (!entry || typeof entry !== 'object') return []
+          const item = entry as Record<string, unknown>
+          if (typeof item.id !== 'string' || !item.id.trim()) return []
+          return [{
+            id: item.id,
+            name: typeof item.name === 'string' && item.name.trim() ? item.name : item.id,
+            ...(typeof item.description === 'string' ? { description: item.description } : {}),
+          }]
+        })
+      : undefined
+    if (!currentModeId && (!availableModes || availableModes.length === 0)) return undefined
+    return {
+      ...(currentModeId ? { currentModeId } : {}),
+      ...(availableModes && availableModes.length > 0 ? { availableModes } : {}),
+    }
+  }
+
   if (resumeId && input.resumeSupported) {
     const resumed = await tryRestoreMethod('resume', 'session/resume')
     if (resumed) {
       const id = typeof resumed.sessionId === 'string' ? resumed.sessionId : resumeId
+      const modes = extractModes(resumed)
       return {
         sessionId: id,
+        ...(modes ? { modes } : {}),
         configOptions: withModelsFallback(resumed),
         restoreMethod: 'resume',
         sessionRestored: true,
@@ -306,8 +338,10 @@ export async function restoreOrCreateAcpSession(
       const loaded = await tryRestoreMethod('load', 'session/load')
       if (loaded) {
         const id = typeof loaded.sessionId === 'string' ? loaded.sessionId : resumeId
+        const modes = extractModes(loaded)
         return {
           sessionId: id,
+          ...(modes ? { modes } : {}),
           configOptions: withModelsFallback(loaded),
           restoreMethod: 'load',
           sessionRestored: true,
@@ -337,8 +371,10 @@ export async function restoreOrCreateAcpSession(
     throw new Error('session/new did not return a sessionId')
   }
 
+  const modes = extractModes(sessionResult)
   return {
     sessionId: newSessionId,
+    ...(modes ? { modes } : {}),
     configOptions: withModelsFallback(sessionResult),
     restoreMethod: 'new',
     sessionRestored: false,

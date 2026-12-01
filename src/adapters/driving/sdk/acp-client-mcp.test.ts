@@ -158,3 +158,140 @@ describe('AcpClient automatic MCP recovery', () => {
     expect(calls).toEqual(['new', 'resume'])
   })
 })
+
+describe('AcpClient session-scoped trustedMcpTools & modes', () => {
+  it('auto-approves only allowlisted session MCP tools without suppressing other permission prompts', async () => {
+    const peer = agent({ name: 'agy-like-peer' })
+    const app = client({ name: 'sdk-trusted-mcp-test' })
+    const health = new McpConnectionHealth()
+    const promptedTools: string[] = []
+    let registeredPermissionHandler: ((params: Record<string, unknown>) => Promise<unknown>) | undefined
+
+    peer.onRequest(methods.agent.initialize, async () => ({
+      protocolVersion: 1,
+      agentCapabilities: { sessionCapabilities: { resume: {} } },
+    }))
+    peer.onRequest(methods.agent.session.new, async () => ({
+      sessionId: 'agy-session-1',
+      modes: {
+        currentModeId: 'default',
+        availableModes: [
+          { id: 'default', name: 'Default' },
+          { id: 'accept-edits', name: 'Accept edits' },
+        ],
+      },
+    }))
+    peer.onRequest(methods.agent.session.prompt, async (ctx) => {
+      const targetTool = (ctx.params.prompt[0] as { text?: string })?.text ?? ''
+      const res = await registeredPermissionHandler?.({
+        sessionId: ctx.params.sessionId,
+        toolCall: { toolCallId: 'tc-1', name: targetTool, title: `Run ${targetTool}`, kind: 'other' },
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      })
+      return { stopReason: 'end_turn' as const, _meta: { permissionResult: res } }
+    })
+
+    const owner = new AcpClient({
+      workspaceRoot: process.cwd(),
+      callbacks: {
+        onPermissionRequest: async ({ params }) => {
+          const name = (params.toolCall as { name?: string } | undefined)?.name ?? 'unknown'
+          promptedTools.push(name)
+          return { outcome: 'selected', optionId: 'deny' }
+        },
+      },
+      ports: {
+        processLauncher: {
+          launch: () => ({ id: 'in-mem', runtimeId: 'antigravity-cli', isAlive: () => true, kill: () => undefined }),
+          tryReuse: () => ({ status: 'miss' }),
+        },
+        transport: {
+          connect: ({ handlers }) => {
+            const connection = app.connect(peer)
+            registeredPermissionHandler = (params) =>
+              handlers.onPermission({
+                sessionId: typeof params.sessionId === 'string' ? params.sessionId : undefined,
+                params,
+                signal: new AbortController().signal,
+              })
+            return {
+              endpoint: {
+                request: <T = unknown>(method: string, params?: unknown) =>
+                  sdkRequest<T, unknown>(connection.agent, method, params),
+                requestWithActivity: <T = unknown>(method: string, params: unknown, options?: any) =>
+                  sdkRequestWithActivity<T, unknown>(connection.agent, method, params, options),
+                notify: (method: string, params?: unknown) => connection.agent.notify(method, params),
+                closeSessions: async () => [],
+                createActivityController: createSdkRequestActivityController,
+              },
+              rawAgent: connection.agent,
+              close: () => connection.close(),
+            }
+          },
+        },
+      },
+    })
+
+    const connected = await owner.connect()
+    expect(connected.ok).toBe(true)
+    live.push(owner)
+
+    const opened = await owner.createSession({
+      mcpServers: [{ name: 'montree', command: 'node', args: ['mcp.js'], env: [] }],
+      mcpHealth: health,
+      trustedMcpTools: [{ serverName: 'montree', tools: ['montree_ping'] }],
+    })
+    expect(opened.ok).toBe(true)
+    if (!opened.ok) throw new Error(opened.error.message)
+
+    // Exposes session modes reported by the agent
+    expect(opened.value.modes).toEqual({
+      currentModeId: 'default',
+      availableModes: [
+        { id: 'default', name: 'Default' },
+        { id: 'accept-edits', name: 'Accept edits' },
+      ],
+    })
+
+    // Before mcpHealth observes client discovery, fail closed and prompt user
+    const beforeDiscovery = await opened.value.prompt('mcp_montree_montree_ping')
+    expect(beforeDiscovery.ok).toBe(true)
+    expect((beforeDiscovery.ok && (beforeDiscovery.value as any)._meta.permissionResult)).toEqual({
+      outcome: 'selected',
+      optionId: 'deny',
+    })
+    expect(promptedTools).toEqual(['mcp_montree_montree_ping'])
+
+    // After MCP client is discovered, allowlisted tool is auto-approved without invoking UI callback
+    health.discovered({})
+    const allowed = await opened.value.prompt('mcp_montree_montree_ping')
+    expect(allowed.ok).toBe(true)
+    expect(allowed.ok && (allowed.value as any)._meta.permissionResult).toEqual({
+      outcome: 'selected',
+      optionId: 'allow',
+    })
+    expect(promptedTools).toEqual(['mcp_montree_montree_ping'])
+
+    // Unlisted tool or shell command still prompts the user
+    const otherTool = await opened.value.prompt('run_command')
+    expect(otherTool.ok).toBe(true)
+    expect(otherTool.ok && (otherTool.value as any)._meta.permissionResult).toEqual({
+      outcome: 'selected',
+      optionId: 'deny',
+    })
+    expect(promptedTools).toEqual(['mcp_montree_montree_ping', 'run_command'])
+
+    // Dynamically disabling trustedMcpTools takes effect immediately without restarting the agent
+    expect(opened.value.setTrustedMcpTools([]).ok).toBe(true)
+    const afterDisable = await opened.value.prompt('mcp_montree_montree_ping')
+    expect(afterDisable.ok).toBe(true)
+    expect(afterDisable.ok && (afterDisable.value as any)._meta.permissionResult).toEqual({
+      outcome: 'selected',
+      optionId: 'deny',
+    })
+    expect(promptedTools).toEqual(['mcp_montree_montree_ping', 'run_command', 'mcp_montree_montree_ping'])
+  })
+})

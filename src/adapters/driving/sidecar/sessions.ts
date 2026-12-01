@@ -1,7 +1,27 @@
+import type { AcpTrustedMcpRule } from '../../../domain/session/permission'
 import type { AcpSessionHandle } from '../sdk/acp-client'
 import type { SidecarConnection } from './connection'
 import { extractModelOptions } from './model-options'
 import { sendClientError, sendClientUnavailable, sendError, sendResponse, sendSessionUnavailable } from './rpc-output'
+
+function parseSidecarTrustedMcpRules(raw: unknown): AcpTrustedMcpRule[] | null {
+  if (!Array.isArray(raw)) return null
+  const out: AcpTrustedMcpRule[] = []
+  for (const item of raw) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) return null
+    const row = item as { serverName?: unknown; tools?: unknown }
+    if (typeof row.serverName !== 'string' || !row.serverName.trim()) return null
+    if (row.tools === '*') {
+      out.push({ serverName: row.serverName.trim(), tools: '*' })
+      continue
+    }
+    if (!Array.isArray(row.tools) || row.tools.some((t) => typeof t !== 'string' || !t.trim())) {
+      return null
+    }
+    out.push({ serverName: row.serverName.trim(), tools: row.tools.map((t) => t.trim()) })
+  }
+  return out
+}
 
 interface ActiveSidecarSession {
   handle: AcpSessionHandle
@@ -47,11 +67,21 @@ export class SidecarSessions {
             return sendClientUnavailable(id, 'open_session')
           }
 
-          const { resumeSessionId, restorePolicy, mcpServers, codeMode, suppressReplayUpdates } = params ?? {}
+          const { resumeSessionId, restorePolicy, mcpServers, trustedMcpTools, codeMode, suppressReplayUpdates } = params ?? {}
+          let parsedTrustedMcpTools: AcpTrustedMcpRule[] | undefined
+          if (trustedMcpTools !== undefined) {
+            const parsed = parseSidecarTrustedMcpRules(trustedMcpTools)
+            if (!parsed) {
+              sendError(id, -32602, 'trustedMcpTools must be an array of { serverName, tools: "*" | string[] }')
+              return
+            }
+            parsedTrustedMcpTools = parsed
+          }
           const sessionResult = await current.createSession({
             resumeSessionId: resumeSessionId ?? null,
             restorePolicy,
             mcpServers: mcpServers ?? [],
+            ...(parsedTrustedMcpTools ? { trustedMcpTools: parsedTrustedMcpTools } : {}),
             codeMode,
             suppressReplayUpdates,
           })
@@ -77,6 +107,7 @@ export class SidecarSessions {
           sendResponse(id, {
             sessionId: handle.sessionId,
             restoreMethod: handle.restoreMethod,
+            ...(handle.modes ? { modes: handle.modes } : {}),
             openReport: handle.openReport,
             resourceReport: handle.resourceReport,
             ...(availableCommands ? { availableCommands } : {}),
@@ -135,6 +166,26 @@ export class SidecarSessions {
         } catch (err: any) {
           sendError(id, -32000, err?.message ?? String(err))
         }
+        break
+      }
+
+      case 'session/set_trusted_mcp_tools': {
+        const { sessionId, trustedMcpTools } = params ?? {}
+        const entry = this.active.get(sessionId)
+        if (!entry) {
+          return sendSessionUnavailable(id, 'configure', sessionId)
+        }
+        const parsed = parseSidecarTrustedMcpRules(trustedMcpTools)
+        if (!parsed) {
+          sendError(id, -32602, 'trustedMcpTools must be an array of { serverName, tools: "*" | string[] }')
+          return
+        }
+        const res = entry.handle.setTrustedMcpTools(parsed)
+        if (!res.ok) {
+          sendClientError(id, res.error, -32006)
+          return
+        }
+        sendResponse(id, { success: true })
         break
       }
 

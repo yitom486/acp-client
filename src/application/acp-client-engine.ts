@@ -1,5 +1,6 @@
 import type { AcpAgentQuota, AcpConnectionStatus, AcpListSessionsOptions, AcpSessionPage, AppError, AppResourceReport, Result } from '../domain/contracts'
 import type { AcpAvailableCommand } from '../domain/session/available-commands'
+import type { AcpTrustedMcpRule } from '../domain/session/permission'
 import type { AcpSessionEventListener } from '../domain/session/session-events'
 import type { AcpRuntimePlugin, AgentInitializeResponse } from '../ports'
 import { resolveClientConfiguration } from './client-configuration'
@@ -140,6 +141,10 @@ export class AcpClientEngine {
 
   setSessionMode(sessionId: string, modeId: string): Promise<Result<unknown, AppError>> {
     return this.sessions.setSessionMode(sessionId, modeId)
+  }
+
+  setSessionTrustedMcpTools(sessionId: string, rules: AcpTrustedMcpRule[]): Result<void, AppError> {
+    return this.sessions.setSessionTrustedMcpTools(sessionId, rules)
   }
 
   disconnect(reason?: string, options?: AcpDisconnectOptions): Promise<void> {

@@ -12,6 +12,7 @@ import type {
   AcpAgentQuota,
   AcpConnectionStatus,
   AcpListSessionsOptions,
+  AcpSessionModes,
   AcpSessionOpenReport,
   AcpSessionPage,
   AcpSessionRestoreMethod,
@@ -20,6 +21,7 @@ import type {
   Result,
 } from '../../../domain/contracts'
 import type { AcpAvailableCommand } from '../../../domain/session/available-commands'
+import type { AcpTrustedMcpRule } from '../../../domain/session/permission'
 import type { AcpSessionEventListener } from '../../../domain/session/session-events'
 import type {
   AcpRuntimePlugin,
@@ -59,6 +61,7 @@ export class AcpSessionHandle {
       restoreAttempts: [],
       mcpStatus: 'none',
     },
+    public readonly modes?: AcpSessionModes,
   ) {}
 
   async prompt(promptText: string, options?: AcpPromptOptions): Promise<Result<unknown, AppError>> {
@@ -99,6 +102,10 @@ export class AcpSessionHandle {
 
   async setMode(modeId: string): Promise<Result<unknown, AppError>> {
     return this.client.setSessionMode(this.sessionId, modeId)
+  }
+
+  setTrustedMcpTools(rules: AcpTrustedMcpRule[]): Result<void, AppError> {
+    return this.client.setSessionTrustedMcpTools(this.sessionId, rules)
   }
 }
 
@@ -206,6 +213,7 @@ export class AcpClient {
         opened.value.configOptions,
         opened.value.resourceReport,
         opened.value.openReport,
+        opened.value.modes,
       ),
     }
   }
@@ -232,6 +240,10 @@ export class AcpClient {
 
   setSessionMode(sessionId: string, modeId: string): Promise<Result<unknown, AppError>> {
     return this.engine.setSessionMode(sessionId, modeId)
+  }
+
+  setSessionTrustedMcpTools(sessionId: string, rules: AcpTrustedMcpRule[]): Result<void, AppError> {
+    return this.engine.setSessionTrustedMcpTools(sessionId, rules)
   }
 
   disconnect(reason?: string, options?: AcpDisconnectOptions): Promise<void> {

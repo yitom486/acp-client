@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.2] - 2026-12-02
+
+### Added
+- **Session-scoped trusted MCP tool allowlist**: Added optional `trustedMcpTools?: AcpTrustedMcpRule[]` on `createSession` and Sidecar `session/open`, plus runtime hot-update methods `AcpSessionHandle.setTrustedMcpTools()`, `AcpClient.setSessionTrustedMcpTools()`, and Sidecar RPC `session/set_trusted_mcp_tools`. Only matches structured `toolCall.name` (`mcp_<server>_<tool>` / `mcp__<server>__<tool>`) for servers registered on the session's accepted `mcpServers` (fail-closed against `mcpHealth.hasDiscoveredClient` when supplied) and exclusively selects single-use `allow_once`.
+- **Permission domain helpers**: Exported `AcpTrustedMcpRule`, `AcpTrustedMcpMatch`, `extractMcpServerNames`, and `matchTrustedMcpToolPermission` from the Core API (`@yitom/acp-client`).
+- **Session modes exposure**: Exported `AcpSessionMode` and `AcpSessionModes`, and surfaced `modes` from `session/new`, `session/load`, and `session/resume` on `RestoreOrCreateSessionResult`, `AcpSessionOpened`, `AcpSessionHandle`, and Sidecar `session/open`.
+
 ## [0.3.1] - 2026-12-01
 
 ### Added

@@ -9,6 +9,17 @@ export interface AcpSessionRestoreAttempt {
 
 export type AcpSessionRestorePolicy = 'restore-or-create' | 'restore-only'
 
+export interface AcpSessionMode {
+  id: string
+  name: string
+  description?: string
+}
+
+export interface AcpSessionModes {
+  currentModeId?: string
+  availableModes?: AcpSessionMode[]
+}
+
 export interface AcpSessionOpenReport {
   sessionId: string
   requestedSessionId: string | null

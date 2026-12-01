@@ -62,6 +62,7 @@ const client = new AcpClient(options: AcpClientOptions)
 - `options.restorePolicy?: 'restore-or-create' | 'restore-only'`：恢复策略（默认 `'restore-or-create'`）
 - `options.mcpServers?: unknown[]`：挂载的 MCP 服务器列表
 - `options.mcpHealth?: AcpMcpHealthMonitor`：MCP 工具连接健康监测器
+- `options.trustedMcpTools?: AcpTrustedMcpRule[]`：会话级受信任 MCP 工具的客户端侧免确认白名单（仅匹配当前会话 `mcpServers` 中已注册 server 的结构化 `toolCall.name`，且仅自动回复一次性 `allow_once`，不跳过其他工具/命令的权限弹窗）
 - `options.codeMode?: 'on' | 'off'`：会话级 Code Mode（PTC），见下
 - `options.suppressReplayUpdates?: boolean`：是否在 `session/load` 历史恢复期间丢弃该会话的历史 `session/update` 通知（默认 `false`，此时历史事件会标记 `isReplay: true` 正常发出）
 
@@ -116,7 +117,10 @@ Antigravity CLI 使用运行时 `antigravity-cli`。终端登录可执行 `agy a
 动态修改会话配置项（如切换底层模型 `model`、模式 `mode` 等）。
 
 #### `setMode(modeId: string): Promise<Result<unknown, AppError>>`
-调用 ACP `session/set_mode` 切换会话模式（与 `client.setSessionMode(sessionId, modeId)` 等价）。Sidecar 对应 `session/set_mode`。
+调用 ACP `session/set_mode` 切换会话模式（与 `client.setSessionMode(sessionId, modeId)` 等价）。Sidecar 对应 `session/set_mode`。会话建连时 Agent 上报的 `modes`（`currentModeId`、`availableModes`）可通过 `session.modes` 读取。
+
+#### `setTrustedMcpTools(rules: AcpTrustedMcpRule[]): Result<void, AppError>`
+动态更新当前会话的受信任 MCP 工具白名单（与 `client.setSessionTrustedMcpTools(sessionId, rules)` 等价），即时生效，无需重启 Agent 进程。Sidecar 对应 `session/set_trusted_mcp_tools`。
 
 ---
 

@@ -39,3 +39,101 @@ export function pickAllowOptionId(params: Record<string, unknown>): string | nul
   }
   return null
 }
+
+/**
+ * Client-side auto-approval rule for a session-registered MCP server's tools.
+ * Only matches structured `toolCall.name` (never `title` or `rawInput`) and only
+ * selects a single-use `allow_once` option.
+ */
+export interface AcpTrustedMcpRule {
+  /** Exact MCP server name registered on the session's `mcpServers` list. */
+  serverName: string
+  /**
+   * Explicit tool allowlist for this server:
+   * - `readonly string[]` or `ReadonlySet<string>`: exact tool names
+   * - `(toolName: string) => boolean`: dynamic check (e.g., against discovered `tools/list` catalog)
+   * - `'*'`: explicitly trust every tool exposed by this session-registered server
+   */
+  tools: '*' | readonly string[] | ReadonlySet<string> | ((toolName: string) => boolean)
+}
+
+export interface AcpTrustedMcpMatch {
+  serverName: string
+  toolName: string
+  optionId: string
+}
+
+function isToolAllowed(rule: AcpTrustedMcpRule, toolName: string): boolean {
+  if (!toolName) return false
+  const { tools } = rule
+  if (tools === '*') return true
+  if (typeof tools === 'function') {
+    try {
+      return tools(toolName) === true
+    } catch {
+      return false
+    }
+  }
+  if (tools instanceof Set) return tools.has(toolName)
+  if (Array.isArray(tools)) return tools.includes(toolName)
+  return false
+}
+
+function extractMcpToolForServer(rawToolName: string, serverName: string): string | null {
+  if (!serverName || /\s/.test(serverName)) return null
+  for (const prefix of [`mcp_${serverName}_`, `mcp__${serverName}__`]) {
+    if (rawToolName.startsWith(prefix)) {
+      const toolName = rawToolName.slice(prefix.length)
+      return toolName.length > 0 ? toolName : null
+    }
+  }
+  return null
+}
+
+/** Extract non-empty `name` strings from session `mcpServers` descriptors. */
+export function extractMcpServerNames(mcpServers: unknown[] | undefined): Set<string> {
+  const names = new Set<string>()
+  if (!Array.isArray(mcpServers)) return names
+  for (const entry of mcpServers) {
+    if (!entry || typeof entry !== 'object') continue
+    const name = (entry as { name?: unknown }).name
+    if (typeof name === 'string' && name.trim()) {
+      names.add(name.trim())
+    }
+  }
+  return names
+}
+
+/**
+ * Match a `session/request_permission` payload against an explicit allowlist of
+ * session-registered MCP servers/tools. Never falls back to `title` or `allow_always`.
+ */
+export function matchTrustedMcpToolPermission(
+  params: Record<string, unknown>,
+  rules: readonly AcpTrustedMcpRule[],
+  options?: { registeredServers?: ReadonlySet<string> },
+): AcpTrustedMcpMatch | null {
+  if (!Array.isArray(rules) || rules.length === 0) return null
+  const toolCall = params.toolCall as { name?: unknown } | undefined
+  const rawName = toolCall?.name
+  if (typeof rawName !== 'string' || !rawName) return null
+
+  const allowOnce = permissionOptions(params).find(
+    (entry) => entry.kind === 'allow_once' && permissionOptionId(entry) !== null,
+  )
+  const optionId = allowOnce ? permissionOptionId(allowOnce) : null
+  if (!optionId) return null
+
+  const registered = options?.registeredServers
+  for (const rule of rules) {
+    const serverName = typeof rule?.serverName === 'string' ? rule.serverName.trim() : ''
+    if (!serverName) continue
+    if (registered && !registered.has(serverName)) continue
+    const toolName = extractMcpToolForServer(rawName, serverName)
+    if (!toolName) continue
+    if (isToolAllowed(rule, toolName)) {
+      return { serverName, toolName, optionId }
+    }
+  }
+  return null
+}

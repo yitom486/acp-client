@@ -1,9 +1,10 @@
 import type {
   AcpConnectionStatus, AcpElicitationCompleteNotification, AcpHostCapabilities, AcpPromptContentBlock,
-  AcpProxySettings, AcpRuntimeInfo, AcpSessionOpenReport, AcpSessionRestoreMethod,
+  AcpProxySettings, AcpRuntimeInfo, AcpSessionModes, AcpSessionOpenReport, AcpSessionRestoreMethod,
   AcpSessionRestorePolicy, AppResourceReport,
 } from '../domain/contracts'
 import type { AcpCodeMode } from '../domain/session/code-mode'
+import type { AcpTrustedMcpRule } from '../domain/session/permission'
 import type { AcpSessionEventListener } from '../domain/session/session-events'
 import type { AcpMcpHealthMonitor } from '../domain/transport/connection-health'
 import type {
@@ -44,6 +45,12 @@ export interface AcpCreateSessionOptions {
   restorePolicy?: AcpSessionRestorePolicy
   mcpServers?: unknown[]
   mcpHealth?: AcpMcpHealthMonitor
+  /**
+   * Client-side auto-approval allowlist for MCP tools registered on this session.
+   * Only matches structured `toolCall.name` for servers present in `mcpServers`
+   * and only responds with a single-use `allow_once` option.
+   */
+  trustedMcpTools?: AcpTrustedMcpRule[]
   codeMode?: AcpCodeMode
   /** When true, drop historical session/update notifications replayed during session/load for this session. Default false (replayed events are emitted with isReplay: true). */
   suppressReplayUpdates?: boolean
@@ -52,6 +59,7 @@ export interface AcpCreateSessionOptions {
 export interface AcpSessionOpened {
   sessionId: string
   restoreMethod: AcpSessionRestoreMethod
+  modes?: AcpSessionModes
   configOptions?: unknown
   resourceReport?: AppResourceReport | null
   openReport: AcpSessionOpenReport

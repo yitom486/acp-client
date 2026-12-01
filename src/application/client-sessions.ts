@@ -4,10 +4,16 @@ import {
   type AcpListSessionsOptions, type AcpPromptContentBlock, type AcpSessionPage, type AppError, type Result,
 } from '../domain/contracts'
 import { AvailableCommandsCache, type AcpAvailableCommand } from '../domain/session/available-commands'
+import {
+  extractMcpServerNames,
+  matchTrustedMcpToolPermission,
+  type AcpTrustedMcpRule,
+} from '../domain/session/permission'
 import { buildPromptContentBlocks } from '../domain/session/prompt-blocks'
 import { QuotaCache } from '../domain/session/quota'
 import { hasSessionCapability, parseLoadSessionSupported, parseResumeSessionSupported } from '../domain/session/session-capabilities'
 import { readPromptStopReason, type AcpSessionEventListener } from '../domain/session/session-events'
+import type { AcpMcpHealthMonitor } from '../domain/transport/connection-health'
 import { SdkRequestTimeoutError, type AgentRpcEndpoint, type AgentTransportHandlers, type SdkRequestActivityController } from '../ports'
 import type { ClientConfiguration } from './client-configuration'
 import type { ClientConnection } from './client-connection'
@@ -42,6 +48,14 @@ export class ClientSessions {
   private readonly mcpRecovery: AcpMcpSessionRecovery
   private readonly inflightTrackers = new Map<string, SdkRequestActivityController>()
   private readonly sessionLedger = new Map<string, ResourceSession>()
+  private readonly trustedMcpBySession = new Map<
+    string,
+    {
+      rules: AcpTrustedMcpRule[]
+      registeredServers: Set<string>
+      mcpHealth?: AcpMcpHealthMonitor
+    }
+  >()
   private readonly endingSessions = new Set<string>()
   private readonly restoringSessions = new Set<string>()
   private readonly endedSessions = new Set<string>()
@@ -108,6 +122,28 @@ export class ClientSessions {
   }
 
   onPermission(payload: Parameters<AgentTransportHandlers['onPermission']>[0]) {
+    if (!payload.signal.aborted && payload.sessionId) {
+      const trust = this.trustedMcpBySession.get(payload.sessionId)
+      if (
+        trust &&
+        trust.rules.length > 0 &&
+        trust.registeredServers.size > 0 &&
+        (!trust.mcpHealth || trust.mcpHealth.hasDiscoveredClient)
+      ) {
+        const matched = matchTrustedMcpToolPermission(payload.params, trust.rules, {
+          registeredServers: trust.registeredServers,
+        })
+        if (matched) {
+          this.config.log('info', 'permission.trusted_mcp_approved', {
+            sessionId: payload.sessionId,
+            serverName: matched.serverName,
+            toolName: matched.toolName,
+            optionId: matched.optionId,
+          })
+          return Promise.resolve({ outcome: 'selected' as const, optionId: matched.optionId })
+        }
+      }
+    }
     return this.permissions.handleRequest(this.config.callbacks.onPermissionRequest, payload)
   }
 
@@ -205,6 +241,9 @@ export class ClientSessions {
     if (options?.mcpServers !== undefined && !Array.isArray(options.mcpServers)) {
       return err(clientError('open_session', 'INVALID_ARGUMENT', 'mcpServers must be an array'))
     }
+    if (options?.trustedMcpTools !== undefined && !Array.isArray(options.trustedMcpTools)) {
+      return err(clientError('open_session', 'INVALID_ARGUMENT', 'trustedMcpTools must be an array'))
+    }
     const restoringId = resumeSessionId?.trim()
     if (this.mcpRecovery.isRecovering || (restoringId &&
       (this.endingSessions.has(restoringId) || this.restoringSessions.has(restoringId) || this.inflightTrackers.has(restoringId)))) {
@@ -267,6 +306,11 @@ export class ClientSessions {
         nativeRules: openResult.nativeSessionAccepted,
       }
       this.sessionLedger.set(openResult.sessionId, resourceSession)
+      this.trustedMcpBySession.set(openResult.sessionId, {
+        rules: openResult.mcpServersAccepted && options?.trustedMcpTools ? [...options.trustedMcpTools] : [],
+        registeredServers: openResult.mcpServersAccepted ? extractMcpServerNames(mcpServers) : new Set(),
+        mcpHealth: options?.mcpHealth,
+      })
       this.endedSessions.delete(openResult.sessionId)
 
       const resourceReport = this.resources.reportSession(resourceSession)
@@ -274,6 +318,7 @@ export class ClientSessions {
       return ok({
         sessionId: openResult.sessionId,
         restoreMethod: openResult.restoreMethod,
+        ...(openResult.modes ? { modes: openResult.modes } : {}),
         configOptions: openResult.configOptions,
         resourceReport,
         openReport: {
@@ -359,6 +404,7 @@ export class ClientSessions {
       if (!result.ok) return result
       if (generation !== this.connection.generation) return err(clientError(stage, 'CANCELLED', 'Connection changed during request'))
       this.sessionLedger.delete(sessionId)
+      this.trustedMcpBySession.delete(sessionId)
       this.endedSessions.add(sessionId)
       this.resources.forgetSession(sessionId)
       this.commandsCache.delete(sessionId)
@@ -520,6 +566,27 @@ export class ClientSessions {
     return this.connection.request('set_mode', ACP_METHODS.sessionSetMode, { sessionId, modeId })
   }
 
+  /**
+   * Update client-side trusted MCP auto-approval rules for an active session
+   * without restarting the agent process.
+   */
+  setSessionTrustedMcpTools(
+    sessionId: string,
+    rules: AcpTrustedMcpRule[],
+  ): Result<void, AppError> {
+    if (typeof sessionId !== 'string' || !sessionId.trim() || !Array.isArray(rules)) {
+      return err(clientError('configure', 'INVALID_ARGUMENT', 'Session ID and trustedMcpTools array are required'))
+    }
+    const unavailable = this.sessionOperationError('configure', sessionId)
+    if (unavailable) return err(unavailable)
+    const entry = this.trustedMcpBySession.get(sessionId)
+    if (!entry) {
+      return err(clientError('configure', 'INVALID_STATE', `Unknown active session: ${sessionId}`))
+    }
+    entry.rules = [...rules]
+    return ok(undefined)
+  }
+
   beginTeardown(): void {
     this.mcpRecovery.reset()
     this.suppressedSessions.clear()
@@ -536,6 +603,7 @@ export class ClientSessions {
 
   clear(): void {
     this.sessionLedger.clear()
+    this.trustedMcpBySession.clear()
     this.resources.clearSessionGuides()
     this.commandsCache.clear()
     this.suppressedSessions.clear()

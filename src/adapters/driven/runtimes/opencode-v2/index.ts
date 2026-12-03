@@ -5,6 +5,15 @@ import { probeOpencodeAuth } from '../_shared/opencode-auth'
 
 export const opencodeV2RuntimePlugin: AcpRuntimePlugin = {
   id: 'opencode-v2',
+  capabilities: {
+    steering: 'queue',
+    compaction: true,
+    compactionInstructions: false,
+    fork: 'tip',
+    rewind: false,
+    imagePrompts: true,
+    approvalEnforcement: 'host',
+  },
   manifest: {
     id: 'opencode-v2',
     name: 'OpenCode v2',
@@ -21,6 +30,15 @@ export const opencodeV2RuntimePlugin: AcpRuntimePlugin = {
     orderAuthMethods: (methods) => methods,
     canSkipInteractiveAuth: () => false,
     tryDirectSessionFirst: true,
+  },
+  spawn: {
+    getSpawnEnv: () => ({
+      env: {
+        OPENCODE_CLIENT: 'acp',
+        OPENCODE_ENABLE_QUESTION_TOOL: 'false',
+      },
+      envRemove: [],
+    }),
   },
   resources: {
     capability: { entry: null, strategy: 'compatibility', configHome: null },

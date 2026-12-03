@@ -14,11 +14,13 @@ export {
 } from './bootstrap/default-ports'
 
 export * from './domain/contracts'
+export * from './domain/registry/acp-registry'
 export * from './domain/auth/auth-method-order'
 export * from './domain/auth/connect-auth-decision'
 export * from './domain/auth/connect-auth-gate'
 export * from './domain/session/compat-guide'
 
+export * from './adapters/driven/registry'
 export * from './adapters/driven/runtimes/registry'
 export { prepareCompatibilityResources } from './adapters/driven/resources/runtime-bindings'
 export {

@@ -19,6 +19,7 @@ export * from './adapters/driving/sdk/acp-client'
 
 // ── Domain Contracts & Pure Host Helpers ──
 export * from './domain/contracts'
+export * from './domain/registry/acp-registry'
 export * from './domain/session/available-commands'
 export * from './domain/session/code-mode'
 export * from './domain/session/config-options'
@@ -57,6 +58,17 @@ export type {
   RuntimeDialectRequestContext,
   RuntimeDialectSessionUpdateResult,
 } from './ports/runtime-plugin'
+export type {
+  AcpRegistryCatalogPort,
+  AcpRegistryLookupOptions,
+  InstalledManagedRuntime,
+  RuntimeCompatibilityProbeInput,
+  RuntimeCompatibilityProbePort,
+  RuntimeCompatibilityProbeResult,
+  RuntimeInstallOptions,
+  RuntimeInstallerPort,
+  RuntimeProbeStatus,
+} from './ports/registry-catalog'
 export type {
   HostFsPort,
   HostTerminalEnvOptions,

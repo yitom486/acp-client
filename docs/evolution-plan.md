@@ -192,9 +192,9 @@ export interface RuntimeDialectCapability {
 - [x] 补齐 `session-capabilities.ts` 的能力矩阵与“握手只窄化不放宽”约束
 
 ### Phase 2：生态扩张与动态探活
-- [ ] 新增可选的 `AcpRegistryCatalog`（消费官方 ACP Registry + 平台映射 + SHA256 校验）与 `RuntimeInstallerPort`
-- [ ] 新增基于二进制 `size:mtime` 指纹的隔离目录兼容性探活缓存，逐步替代硬编码 `verifiedVersions`
-- [ ] 批量接入高需求原生 ACP 运行时插件（`kimi`、`qwen-code`、`grok`、`cline`、`droid`、`hermes`、`kiro`、`goose`、`devin` 等）
+- [x] 新增可选的 `AcpRegistryCatalog`（消费官方 ACP Registry + 平台映射 + 缓存与离线降级）与 `RuntimeInstallerPort` / `NodeManagedRuntimeInstaller`（SHA-256 校验 + 防路径穿越 + 本机 PATH 永远优先）
+- [x] 新增 `createPluginFromRegistryAgent` / `registerRegistryAgents` 动态插件工厂，可零手写代码接入官方 Registry 全量 Agent，同时保留内置主力插件（并补齐 `opencode` / `opencode-v2` 环境守卫与能力声明）
+- [x] 新增基于二进制 `size:mtime` 指纹的隔离目录兼容性探活缓存，逐步替代硬编码 `verifiedVersions`
 
 ### Phase 3：多协议原生直连（能力跃迁）
 - [ ] 细化 `AgentTransportPort` 协议抽象，支持插件声明 `transportKind` 或注入自定义 `AgentTransportPort`

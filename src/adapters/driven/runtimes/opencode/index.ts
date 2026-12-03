@@ -59,6 +59,15 @@ export function mergeOpenCodeAppConfig(raw: string | undefined, directory: strin
 
 export const opencodeRuntimePlugin: AcpRuntimePlugin = {
   id: 'opencode',
+  capabilities: {
+    steering: 'queue',
+    compaction: true,
+    compactionInstructions: false,
+    fork: 'tip',
+    rewind: false,
+    imagePrompts: true,
+    approvalEnforcement: 'host',
+  },
   manifest: {
     id: 'opencode',
     name: 'OpenCode',
@@ -77,6 +86,16 @@ export const opencodeRuntimePlugin: AcpRuntimePlugin = {
     orderAuthMethods: (methods: AcpAuthMethod[]) => methods,
     canSkipInteractiveAuth: () => false,
     tryDirectSessionFirst: true,
+  },
+  spawn: {
+    // 1.x cannot answer ACP question tools; 2.x ignores this guard and negotiates form support.
+    getSpawnEnv: () => ({
+      env: {
+        OPENCODE_CLIENT: 'acp',
+        OPENCODE_ENABLE_QUESTION_TOOL: 'false',
+      },
+      envRemove: [],
+    }),
   },
   resources: {
     capability: {

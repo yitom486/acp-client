@@ -1,4 +1,5 @@
 export * from './runtime-plugin'
+export * from './registry-catalog'
 export * from './transport'
 export * from './process-launcher'
 export * from './host-capabilities'

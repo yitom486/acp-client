@@ -323,6 +323,14 @@ export function createCodexAppServerTransport(): AgentTransportPort {
               : typeof last.output_tokens === 'number'
                 ? last.output_tokens
                 : undefined
+          const cachedReadTokens =
+            typeof last.cachedInputTokens === 'number'
+              ? last.cachedInputTokens
+              : typeof last.cached_input_tokens === 'number'
+                ? last.cached_input_tokens
+                : typeof last.cachedReadTokens === 'number'
+                  ? last.cachedReadTokens
+                  : undefined
           const maxTokens =
             typeof usage.modelContextWindow === 'number'
               ? usage.modelContextWindow
@@ -338,6 +346,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
               ...(maxTokens !== undefined ? { maxTokens } : {}),
               ...(inputTokens !== undefined ? { inputTokens } : {}),
               ...(outputTokens !== undefined ? { outputTokens } : {}),
+              ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
             })
           }
           return
@@ -945,8 +954,8 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           if (method === 'session/delete') {
             const threadId = asString(rec.sessionId)
             if (threadId) {
-              sessionOptions.delete(threadId)
               await peer.request('thread/archive', { threadId }, { timeoutMs: options?.timeoutMs ?? 10_000 })
+              sessionOptions.delete(threadId)
             }
             return {} as T
           }
@@ -1002,6 +1011,9 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             const threadId = asString(rec.sessionId)
             if (!threadId) throw new Error('session/rewind requires sessionId')
             const explicitTurnId = asString(rec.beforeTurnId) ?? asString(rec.checkpointId)
+            if (explicitTurnId && rec.numTurns !== undefined) {
+              throw new JsonRpcResponseError(-32602, 'Specify a rewind boundary or numTurns')
+            }
             const numTurns = rec.numTurns ?? 1
             if (typeof numTurns !== 'number' || !Number.isSafeInteger(numTurns) || numTurns < 1) {
               throw new JsonRpcResponseError(-32602, 'numTurns must be a positive integer')
@@ -1009,7 +1021,12 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             try {
               const beforeTurnId = explicitTurnId ?? await turnByDistance(threadId, numTurns, options)
               if (rec.dryRun === true) return { threadId, beforeTurnId } as T
-              return await peer.request<T>('thread/revert', { threadId, beforeTurnId }, options)
+              const response = await peer.request<T>('thread/revert', { threadId, beforeTurnId }, options)
+              const returnedThread = asString(asRecord(asRecord(response)?.thread)?.id)
+              if (returnedThread && returnedThread !== threadId) {
+                throw new JsonRpcResponseError(-32603, 'Codex returned another thread after rewind')
+              }
+              return response
             } catch (error) {
               if (explicitTurnId || !legacyHistory(error)) throw error
               if (rec.dryRun === true) return { threadId, numTurns, legacy: true } as T

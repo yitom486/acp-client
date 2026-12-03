@@ -30,11 +30,15 @@ check('core esm hides internal driven adapters',
   coreEsm.acpReadTextFile === undefined &&
   coreEsm.AcpTerminalManager === undefined &&
   coreEsm.spawnAgentProcess === undefined)
+const messagingEsm = await import(new URL('messaging.js', DIST).href)
+check('optional messaging esm', typeof messagingEsm.AcpAgentMessenger === 'function' && coreEsm.AcpAgentMessenger === undefined)
 
 const coreCjsProbe = spawnSync(process.execPath, ['-e', `
 const sdk = require(${JSON.stringify(fileURLToPath(new URL('index.cjs', DIST)))});
+const messaging = require(${JSON.stringify(fileURLToPath(new URL('messaging.cjs', DIST)))});
 console.log(JSON.stringify({
   hasClient: typeof sdk.AcpClient === 'function',
+  hasMessaging: typeof messaging.AcpAgentMessenger === 'function' && sdk.AcpAgentMessenger === undefined,
   hasClaudeSdk: sdk.BUILTIN_ACP_RUNTIMES?.some(({ id }) => id === 'claude-sdk'),
   hasVersion: typeof sdk.ACP_CLIENT_VERSION === 'string' && sdk.ACP_CLIENT_VERSION.length > 0,
   leaksInternal: sdk.acpReadTextFile !== undefined || sdk.AcpTerminalManager !== undefined || sdk.spawnAgentProcess !== undefined,
@@ -43,7 +47,8 @@ console.log(JSON.stringify({
 let coreCjs = null
 try { coreCjs = JSON.parse((coreCjsProbe.stdout || '').trim().split('\n').pop()) } catch { /* ignore */ }
 check('core cjs entry works without internal leaks',
-  coreCjs?.hasClient === true && coreCjs?.hasClaudeSdk === true && coreCjs?.hasVersion === true && coreCjs?.leaksInternal === false,
+  coreCjs?.hasClient === true && coreCjs?.hasClaudeSdk === true && coreCjs?.hasMessaging === true &&
+  coreCjs?.hasVersion === true && coreCjs?.leaksInternal === false,
   ` ${JSON.stringify(coreCjs)}`)
 
 // 2. Plugin ESM & CJS 入口

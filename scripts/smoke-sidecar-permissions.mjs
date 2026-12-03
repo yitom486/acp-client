@@ -31,7 +31,8 @@ await writeFile(fixture, String.raw`
       pending.delete(id);
       send({ id: promptId, result: {
         stopReason: result?.outcome?.outcome === 'cancelled' ? 'cancelled' : 'end_turn',
-        _meta: { permission: result?.outcome, receivedCancel },
+        _meta: { permission: result?.outcome, receivedCancel,
+          usage: { inputTokens: 20, outputTokens: 5, cachedReadTokens: 15 } },
       } });
     } else if (method === 'initialize') {
       send({ id, result: { protocolVersion: 1, authMethods: [],
@@ -60,6 +61,8 @@ await writeFile(fixture, String.raw`
       }
     } else if (method === 'session/close') {
       setTimeout(() => send({ id, result: {} }), 75);
+    } else if (method === 'fixture/no_params') {
+      send({ id, result: { omitted: params === undefined } });
     } else if (method === 'fixture/terminal') {
       const requestId = 'terminal-' + id;
       hostRequests.set(requestId, response => send({ id, result: response }));
@@ -80,6 +83,9 @@ await writeFile(fixture, String.raw`
     } else if (method === 'session/prompt') {
       send({ method: 'session/update', params: { sessionId: params.sessionId, update: {
         sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'fixture delta' },
+      } } });
+      send({ method: 'session/update', params: { sessionId: params.sessionId, update: {
+        sessionUpdate: 'usage_update', used: 500, size: 32768,
       } } });
       receivedCancel = false;
       const permissionId = 'permission-' + id;
@@ -195,6 +201,14 @@ try {
   }
   const nextEvent = (type) => receive(message => message.method === 'session/event' && message.params.type === type)
   assert.equal((await nextEvent('message_delta')).params.text, 'fixture delta')
+  const usageUpdate = (await nextEvent('context_usage')).params
+  assert.equal(usageUpdate.sessionId, sessionId)
+  assert.equal(usageUpdate.usedTokens, 500)
+  assert.equal(usageUpdate.maxTokens, 32768)
+  const promptUsage = (await nextEvent('context_usage')).params
+  assert.equal(promptUsage.sessionId, sessionId)
+  assert.equal(promptUsage.inputTokens, 20)
+  assert.equal(promptUsage.cachedReadTokens, 15)
   assert.equal((await nextEvent('prompt_finished')).params.stopReason, 'end_turn')
 
   const promptId = startPrompt()
@@ -227,6 +241,9 @@ try {
   const laterSession = (await rpc('session/open', {})).result.sessionId
   const terminal = (await rpc('agent/request', { method: 'fixture/terminal' })).result.result.result
   assert.equal(typeof terminal.terminalId, 'string')
+  assert.equal((await rpc('agent/request', { method: 'fixture/no_params' })).result.result.omitted, false)
+  assert.equal((await rpc('agent/request', { method: 'fixture/no_params', omitParams: true })).result.result.omitted, true)
+  assert.equal((await rpc('agent/request', { method: 'fixture/no_params', params: {}, omitParams: true })).error.code, -32602)
   assert.equal((await rpc('session/close', { sessionId: laterSession })).result.success, true)
   const output = await rpc('agent/request', { method: 'fixture/terminal', params: { terminalId: terminal.terminalId } })
   assert.equal(output.result.result.error.code, -32000)

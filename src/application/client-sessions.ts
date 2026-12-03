@@ -12,7 +12,7 @@ import {
 import { buildPromptContentBlocks } from '../domain/session/prompt-blocks'
 import { QuotaCache } from '../domain/session/quota'
 import { hasSessionCapability, parseLoadSessionSupported, parseResumeSessionSupported } from '../domain/session/session-capabilities'
-import { readPromptStopReason, type AcpSessionEventListener } from '../domain/session/session-events'
+import { normalizePromptResponseUsage, readPromptStopReason, type AcpSessionEventListener } from '../domain/session/session-events'
 import type { AcpMcpHealthMonitor } from '../domain/transport/connection-health'
 import { SdkRequestTimeoutError, type AgentRpcEndpoint, type AgentTransportHandlers, type SdkRequestActivityController } from '../ports'
 import type { ClientConfiguration } from './client-configuration'
@@ -69,7 +69,7 @@ export class ClientSessions {
       mcpHealth?: AcpMcpHealthMonitor
     }
   >()
-  private readonly endingSessions = new Set<string>()
+  private readonly mutatingSessions = new Set<string>()
   private readonly restoringSessions = new Set<string>()
   private readonly endedSessions = new Set<string>()
   private readonly events: ClientSessionEvents
@@ -301,7 +301,7 @@ export class ClientSessions {
       return err(clientError('open_session', 'ACP_UNSUPPORTED', 'Runtime does not accept nativeOptions'))
     }
     if (this.mcpRecovery.isRecovering || (restoringId &&
-      (this.endingSessions.has(restoringId) || this.restoringSessions.has(restoringId) || this.inflightTrackers.has(restoringId)))) {
+      (this.mutatingSessions.has(restoringId) || this.restoringSessions.has(restoringId) || this.inflightTrackers.has(restoringId)))) {
       return err(clientError('open_session', 'INVALID_STATE', 'Wait for session operations before opening a session'))
     }
 
@@ -451,11 +451,11 @@ export class ClientSessions {
     if (!hasSessionCapability(this.connection.initializeResponse?.agentCapabilities, action)) {
       return err(clientError(stage, 'ACP_UNSUPPORTED', `Agent does not advertise ${method}`))
     }
-    if (this.inflightTrackers.has(sessionId) || this.endingSessions.has(sessionId) || this.restoringSessions.has(sessionId)) {
+    if (this.inflightTrackers.has(sessionId) || this.mutatingSessions.has(sessionId) || this.restoringSessions.has(sessionId)) {
       return err(clientError(stage, 'INVALID_STATE', 'Session has an operation in progress'))
     }
     const generation = this.connection.generation
-    this.endingSessions.add(sessionId)
+    this.mutatingSessions.add(sessionId)
     try {
       const result = await this.connection.request(stage, method, { sessionId })
       if (!result.ok) return result
@@ -478,7 +478,7 @@ export class ClientSessions {
       }
       return ok(undefined)
     } finally {
-      if (generation === this.connection.generation) this.endingSessions.delete(sessionId)
+      if (generation === this.connection.generation) this.mutatingSessions.delete(sessionId)
     }
   }
 
@@ -505,6 +505,10 @@ export class ClientSessions {
     const generation = this.connection.generation
     const result = await this.runPrompt(endpoint, generation, sessionId, promptBlocks, options)
     if (generation === this.connection.generation) {
+      if (result.ok) {
+        const promptUsage = normalizePromptResponseUsage(sessionId, result.value)
+        if (promptUsage) this.events.emit(promptUsage)
+      }
       this.events.emit(result.ok
         ? { type: 'prompt_finished', sessionId, raw: result.value, stopReason: readPromptStopReason(result.value) }
         : { type: 'prompt_failed', sessionId, error: result.error })
@@ -571,7 +575,7 @@ export class ClientSessions {
 
   private sessionOperationError(stage: AcpErrorStage, sessionId: string): AppError | undefined {
     if (this.endedSessions.has(sessionId)) return { ...clientError(stage, 'INVALID_STATE', 'Session is closed or deleted'), nextAction: 'check_session' }
-    if (this.endingSessions.has(sessionId) || this.restoringSessions.has(sessionId)) {
+    if (this.mutatingSessions.has(sessionId) || this.restoringSessions.has(sessionId)) {
       return clientError(stage, 'INVALID_STATE', 'Session has an operation in progress')
     }
   }
@@ -705,17 +709,30 @@ export class ClientSessions {
     }
     const unavailable = this.sessionOperationError('rewind_session', sessionId)
     if (unavailable) return err(unavailable)
+    if (this.inflightTrackers.has(sessionId)) {
+      return err(clientError('rewind_session', 'INVALID_STATE', 'Wait for the active prompt before rewinding'))
+    }
     if (!this.connection.capabilities.rewind) {
       return err(clientError('rewind_session', 'ACP_UNSUPPORTED', 'Runtime does not support session rewind'))
     }
-    return this.connection.request('rewind_session', ACP_METHODS.sessionRewind, {
-      sessionId,
-      ...(options?.numTurns !== undefined ? { numTurns: options.numTurns } : {}),
-      ...(options?.userMessageId ? { userMessageId: options.userMessageId } : {}),
-      ...(options?.checkpointId ? { checkpointId: options.checkpointId } : {}),
-      ...(options?.beforeTurnId ? { beforeTurnId: options.beforeTurnId } : {}),
-      ...(options?.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
-    })
+    const generation = this.connection.generation
+    this.mutatingSessions.add(sessionId)
+    try {
+      const result = await this.connection.request('rewind_session', ACP_METHODS.sessionRewind, {
+        sessionId,
+        ...(options?.numTurns !== undefined ? { numTurns: options.numTurns } : {}),
+        ...(options?.userMessageId ? { userMessageId: options.userMessageId } : {}),
+        ...(options?.checkpointId ? { checkpointId: options.checkpointId } : {}),
+        ...(options?.beforeTurnId ? { beforeTurnId: options.beforeTurnId } : {}),
+        ...(options?.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
+      })
+      if (generation !== this.connection.generation) {
+        return err(clientError('rewind_session', 'CANCELLED', 'Connection changed during rewind'))
+      }
+      return result
+    } finally {
+      if (generation === this.connection.generation) this.mutatingSessions.delete(sessionId)
+    }
   }
 
   async compactSession(
@@ -775,7 +792,7 @@ export class ClientSessions {
   }
 
   getSessionsToClose(): string[] {
-    return [...this.sessionLedger.keys()].filter(id => !this.endingSessions.has(id))
+    return [...this.sessionLedger.keys()].filter(id => !this.mutatingSessions.has(id))
   }
 
   clear(): void {
@@ -787,7 +804,7 @@ export class ClientSessions {
     this.suppressedSessions.clear()
     this.replayingSessions.clear()
     this.globalSuppressionCount = 0
-    this.endingSessions.clear()
+    this.mutatingSessions.clear()
     this.endedSessions.clear()
     this.restoringSessions.clear()
     this.events.clear()

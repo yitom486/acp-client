@@ -10,7 +10,16 @@ type SessionUpdateEvent = { sessionId: string; raw: Record<string, unknown>; isR
   | { type: 'tool_call'; toolCallId: string; phase: 'created' | 'updated'; status?: AcpToolCallStatus; title?: string }
   | { type: 'config_options'; options: AcpConfigOption[] }
   | { type: 'provider_notice'; kind: AcpProviderNoticeKind; message: string; detail?: string; resetsAt?: number }
-  | { type: 'context_usage'; usedTokens?: number; maxTokens?: number; inputTokens?: number; outputTokens?: number; costUsd?: number }
+  | {
+      type: 'context_usage'
+      usedTokens?: number
+      maxTokens?: number
+      inputTokens?: number
+      outputTokens?: number
+      cachedReadTokens?: number
+      cachedWriteTokens?: number
+      costUsd?: number
+    }
   | { type: 'plan_proposed'; text?: string }
   | { type: 'thread_goal'; state: 'set' | 'cleared'; goal?: Record<string, unknown> }
   | { type: 'subagent_update'; agentId: string; state?: string; label?: string; summary?: string; error?: string;
@@ -76,6 +85,39 @@ export function normalizeSessionUpdate(
       ...(typeof update.resetsAt === 'number' ? { resetsAt: update.resetsAt } : {}),
     }
   }
+  if (updateType === 'usage_update') {
+    const usedTokens = typeof update?.used === 'number' ? update.used : undefined
+    const maxTokens = typeof update?.size === 'number' ? update.size : undefined
+    const cost = asRecord(update?.cost)
+    const costUsd =
+      typeof cost?.amount === 'number' && (cost.currency === undefined || cost.currency === 'USD')
+        ? cost.amount
+        : undefined
+    const meta = asRecord(update?._meta)
+    const cachedReadTokens =
+      typeof update?.cachedReadTokens === 'number'
+        ? update.cachedReadTokens
+        : typeof meta?.cachedReadTokens === 'number'
+          ? meta.cachedReadTokens
+          : undefined
+    const cachedWriteTokens =
+      typeof update?.cachedWriteTokens === 'number'
+        ? update.cachedWriteTokens
+        : typeof meta?.cachedWriteTokens === 'number'
+          ? meta.cachedWriteTokens
+          : undefined
+    if (usedTokens !== undefined || maxTokens !== undefined || costUsd !== undefined) {
+      return {
+        ...base,
+        type: 'context_usage',
+        ...(usedTokens !== undefined ? { usedTokens } : {}),
+        ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
+        ...(cachedWriteTokens !== undefined ? { cachedWriteTokens } : {}),
+        ...(costUsd !== undefined ? { costUsd } : {}),
+      }
+    }
+  }
   if (updateType === 'context_usage') {
     return {
       ...base,
@@ -84,6 +126,8 @@ export function normalizeSessionUpdate(
       ...(typeof update?.maxTokens === 'number' ? { maxTokens: update.maxTokens } : {}),
       ...(typeof update?.inputTokens === 'number' ? { inputTokens: update.inputTokens } : {}),
       ...(typeof update?.outputTokens === 'number' ? { outputTokens: update.outputTokens } : {}),
+      ...(typeof update?.cachedReadTokens === 'number' ? { cachedReadTokens: update.cachedReadTokens } : {}),
+      ...(typeof update?.cachedWriteTokens === 'number' ? { cachedWriteTokens: update.cachedWriteTokens } : {}),
       ...(typeof update?.costUsd === 'number' ? { costUsd: update.costUsd } : {}),
     }
   }
@@ -115,6 +159,64 @@ export function normalizeSessionUpdate(
     }
   }
   return { ...base, type: 'update', updateType }
+}
+
+export function normalizePromptResponseUsage(
+  sessionId: string,
+  raw: unknown,
+): AcpSessionEvent | undefined {
+  const response = asRecord(raw)
+  const usage = asRecord(response?.usage) ?? asRecord(asRecord(response?._meta)?.usage)
+  if (!usage) return undefined
+  const usedTokens =
+    typeof usage.totalTokens === 'number'
+      ? usage.totalTokens
+      : typeof usage.total_tokens === 'number'
+        ? usage.total_tokens
+        : undefined
+  const inputTokens =
+    typeof usage.inputTokens === 'number'
+      ? usage.inputTokens
+      : typeof usage.input_tokens === 'number'
+        ? usage.input_tokens
+        : undefined
+  const outputTokens =
+    typeof usage.outputTokens === 'number'
+      ? usage.outputTokens
+      : typeof usage.output_tokens === 'number'
+        ? usage.output_tokens
+        : undefined
+  const cachedReadTokens =
+    typeof usage.cachedReadTokens === 'number'
+      ? usage.cachedReadTokens
+      : typeof usage.cache_read_input_tokens === 'number'
+        ? usage.cache_read_input_tokens
+        : undefined
+  const cachedWriteTokens =
+    typeof usage.cachedWriteTokens === 'number'
+      ? usage.cachedWriteTokens
+      : typeof usage.cache_creation_input_tokens === 'number'
+        ? usage.cache_creation_input_tokens
+        : undefined
+  if (
+    usedTokens === undefined &&
+    inputTokens === undefined &&
+    outputTokens === undefined &&
+    cachedReadTokens === undefined &&
+    cachedWriteTokens === undefined
+  ) {
+    return undefined
+  }
+  return {
+    type: 'context_usage',
+    sessionId,
+    raw: response!,
+    ...(usedTokens !== undefined ? { usedTokens } : {}),
+    ...(inputTokens !== undefined ? { inputTokens } : {}),
+    ...(outputTokens !== undefined ? { outputTokens } : {}),
+    ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
+    ...(cachedWriteTokens !== undefined ? { cachedWriteTokens } : {}),
+  }
 }
 
 export function readPromptStopReason(raw: unknown): AcpPromptStopReason | 'unknown' {

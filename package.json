@@ -29,6 +29,11 @@
       "import": "./dist/internal.js",
       "require": "./dist/internal.cjs"
     },
+    "./messaging": {
+      "types": "./dist/messaging.d.ts",
+      "import": "./dist/messaging.js",
+      "require": "./dist/messaging.cjs"
+    },
     "./sidecar": "./dist/sidecar.cjs",
     "./package.json": "./package.json"
   },
@@ -43,7 +48,7 @@
   },
   "homepage": "https://github.com/yitom486/acp-client#readme",
   "scripts": {
-    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && node scripts/sync-version.mjs && bun build ./src/index.ts --outfile ./dist/index.js --format esm --target node --external @agentclientprotocol/sdk --external @anthropic-ai/claude-agent-sdk && bun build ./src/index.ts --outfile ./dist/index.cjs --format cjs --target node --external @agentclientprotocol/sdk --external @anthropic-ai/claude-agent-sdk && bun build ./src/plugin.ts --outfile ./dist/plugin.js --format esm --target node --external @agentclientprotocol/sdk --external @anthropic-ai/claude-agent-sdk && bun build ./src/plugin.ts --outfile ./dist/plugin.cjs --format cjs --target node --external @agentclientprotocol/sdk --external @anthropic-ai/claude-agent-sdk && bun build ./src/internal.ts --outfile ./dist/internal.js --format esm --target node --external @agentclientprotocol/sdk --external @anthropic-ai/claude-agent-sdk && bun build ./src/internal.ts --outfile ./dist/internal.cjs --format cjs --target node --external @agentclientprotocol/sdk --external @anthropic-ai/claude-agent-sdk && bun build ./src/adapters/driven/resources/app-skills-mcp-serve.ts --outfile ./dist/app-skills-mcp-serve.cjs --format cjs --target node && bun build ./src/adapters/driving/sidecar/main.ts --outfile ./dist/sidecar.cjs --format cjs --target node --external @anthropic-ai/claude-agent-sdk && tsc -p tsconfig.json",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && node scripts/sync-version.mjs && bun build ./src/index.ts --outfile ./dist/index.js --format esm --target node --external @agentclientprotocol/sdk --external @anthropic-ai/claude-agent-sdk && bun build ./src/index.ts --outfile ./dist/index.cjs --format cjs --target node --external @agentclientprotocol/sdk --external @anthropic-ai/claude-agent-sdk && bun build ./src/plugin.ts --outfile ./dist/plugin.js --format esm --target node --external @agentclientprotocol/sdk --external @anthropic-ai/claude-agent-sdk && bun build ./src/plugin.ts --outfile ./dist/plugin.cjs --format cjs --target node --external @agentclientprotocol/sdk --external @anthropic-ai/claude-agent-sdk && bun build ./src/internal.ts --outfile ./dist/internal.js --format esm --target node --external @agentclientprotocol/sdk --external @anthropic-ai/claude-agent-sdk && bun build ./src/internal.ts --outfile ./dist/internal.cjs --format cjs --target node --external @agentclientprotocol/sdk --external @anthropic-ai/claude-agent-sdk && bun build ./src/adapters/driven/resources/app-skills-mcp-serve.ts --outfile ./dist/app-skills-mcp-serve.cjs --format cjs --target node && bun build ./src/adapters/driving/sidecar/main.ts --outfile ./dist/sidecar.cjs --format cjs --target node --external @anthropic-ai/claude-agent-sdk && bun build ./src/messaging.ts --outfile ./dist/messaging.js --format esm --target node && bun build ./src/messaging.ts --outfile ./dist/messaging.cjs --format cjs --target node && tsc -p tsconfig.json",
     "test": "vitest run",
     "prepublishOnly": "bun run build",
     "version": "node scripts/sync-version.mjs && git add src/version.ts",

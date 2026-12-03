@@ -397,14 +397,16 @@ export const grokDialect: RuntimeDialectCapability = {
       const inputTokens = asNonNegInt(usage?.input_tokens)
       if (inputTokens === undefined) return undefined
       const outputTokens = asNonNegInt(usage?.output_tokens) ?? 0
-      const cacheRead = asNonNegInt(usage?.cache_read_input_tokens) ?? 0
-      const cacheCreation = asNonNegInt(usage?.cache_creation_input_tokens) ?? 0
+      const cacheRead = asNonNegInt(usage?.cache_read_input_tokens)
+      const cacheCreation = asNonNegInt(usage?.cache_creation_input_tokens)
       const event: AcpSessionEvent = {
         ...base,
         type: 'context_usage',
-        usedTokens: inputTokens + outputTokens + cacheRead + cacheCreation,
+        usedTokens: inputTokens + outputTokens + (cacheRead ?? 0) + (cacheCreation ?? 0),
         inputTokens,
         outputTokens,
+        ...(cacheRead !== undefined ? { cachedReadTokens: cacheRead } : {}),
+        ...(cacheCreation !== undefined ? { cachedWriteTokens: cacheCreation } : {}),
       }
       return { events: [event] }
     }

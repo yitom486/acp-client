@@ -13,6 +13,7 @@ describe('optional Claude Agent SDK runtime', () => {
     const api: ClaudeAgentSdkModule = {
       query({ prompt, options }) {
         const id = String(options.sessionId ?? options.resume)
+        const configured = new Set<string>()
         known.add(id)
         calls.push(['query', { id, cwd: options.cwd, checkpointing: options.enableFileCheckpointing }])
         return {
@@ -36,7 +37,12 @@ describe('optional Claude Agent SDK runtime', () => {
           mcpServerStatus: async () => [{ name: 'fixture', status: 'connected' }],
           reconnectMcpServer: async (name) => { calls.push(['reconnect', { id, name }]) },
           toggleMcpServer: async () => {},
-          setMcpServers: async () => ({}),
+          setMcpServers: async (servers) => {
+            calls.push(['setMcp', { id, servers }])
+            const added = Object.keys(servers).filter((name) => !configured.has(name))
+            for (const name of Object.keys(servers)) configured.add(name)
+            return { added, errors: {} }
+          },
           stopTask: async () => {},
           accountInfo: async () => ({}),
         }
@@ -60,9 +66,16 @@ describe('optional Claude Agent SDK runtime', () => {
     expect(loads).toBe(0)
     try {
       expect((await client.connect()).ok).toBe(true)
-      const opened = await client.createSession()
+      const mcpServers = [{ name: 'fixture', command: 'node', args: ['mcp.js'] }]
+      const opened = await client.createSession({ mcpServers })
       if (!opened.ok) throw new Error(opened.error.message)
       const original = opened.value
+      expect(await client.createSession({
+        resumeSessionId: original.sessionId, restorePolicy: 'restore-only', mcpServers,
+      })).toMatchObject({ ok: true, value: { sessionId: original.sessionId } })
+      expect(calls.filter(([method]) => method === 'reconnect')).toEqual([
+        ['reconnect', { id: original.sessionId, name: 'fixture' }],
+      ])
       expect((await original.prompt('Hello')).ok).toBe(true)
       const forked = await original.fork({ upToMessageId: 'checkpoint-1' })
       if (!forked.ok) throw new Error(forked.error.message)
@@ -76,6 +89,7 @@ describe('optional Claude Agent SDK runtime', () => {
         ['prompt', original.sessionId],
         ['fork', { id: original.sessionId, dir: process.cwd(), upToMessageId: 'checkpoint-1' }],
         ['prompt', 'forked-session'],
+        ['setMcp', { id: 'forked-session', servers: { fixture: { type: 'stdio', command: 'node', args: ['mcp.js'] } } }],
         ['rewind', { id: original.sessionId, messageId: 'checkpoint-1', dryRun: true }],
         ['reconnect', { id: original.sessionId, name: 'fixture' }],
       ]))

@@ -610,8 +610,8 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
           const usage = asRecord(frame.usage)
           const inputTokens = typeof usage?.input_tokens === 'number' ? usage.input_tokens : undefined
           const outputTokens = typeof usage?.output_tokens === 'number' ? usage.output_tokens : undefined
-          const cacheRead = typeof usage?.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0
-          const cacheCreate = typeof usage?.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : 0
+          const cacheRead = typeof usage?.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : undefined
+          const cacheCreate = typeof usage?.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : undefined
           const costUsd = typeof frame.total_cost_usd === 'number' ? frame.total_cost_usd : undefined
           const modelUsage = asRecord(frame.modelUsage)
           let maxTokens: number | undefined
@@ -625,13 +625,15 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
             }
           }
           if (inputTokens !== undefined || outputTokens !== undefined || costUsd !== undefined) {
-            const usedTokens = (inputTokens ?? 0) + (outputTokens ?? 0) + cacheRead + cacheCreate
+            const usedTokens = (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
             emitUpdate(sessionId, {
               sessionUpdate: 'context_usage',
               usedTokens,
               ...(maxTokens !== undefined ? { maxTokens } : {}),
               ...(inputTokens !== undefined ? { inputTokens } : {}),
               ...(outputTokens !== undefined ? { outputTokens } : {}),
+              ...(cacheRead !== undefined ? { cachedReadTokens: cacheRead } : {}),
+              ...(cacheCreate !== undefined ? { cachedWriteTokens: cacheCreate } : {}),
               ...(costUsd !== undefined ? { costUsd } : {}),
             })
           }

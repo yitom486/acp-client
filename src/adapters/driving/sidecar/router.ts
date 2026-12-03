@@ -86,8 +86,12 @@ export function createSidecarRouter() {
         if (!client) {
           return sendClientUnavailable(id, 'agent_request')
         }
-        const { method: agentMethod, params: agentParams } = params ?? {}
-        const result = await client.requestAgent(agentMethod, agentParams)
+        const { method: agentMethod, params: agentParams, omitParams } = params ?? {}
+        if (omitParams === true && agentParams !== undefined) {
+          sendError(id, -32602, 'omitParams cannot be combined with params')
+          return
+        }
+        const result = await client.requestAgent(agentMethod, omitParams === true ? undefined : (agentParams ?? {}))
         if (!result.ok) return sendClientError(id, result.error)
         sendResponse(id, { result: result.value ?? null })
         break

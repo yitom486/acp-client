@@ -207,7 +207,35 @@ export interface AcpClientCallbacks {
 
 `callbacks.onNativeNotification` 接收原生通知，`callbacks.onNativeRequest` 可回答额外的服务端请求，例如 Codex 的 `item/tool/call`。Codex 的常规审批和 MCP 表单仍走现有的审批与 elicitation 回调。Sidecar 的 `client/connect` 可用 `nativeNotifications: true` 和 `nativeRequests: true` 启用这两条通道。收到 `agent/native_request` 后，用 `agent/respond` 提交 `{ requestId, result }`。
 
+Sidecar 的 `agent/request` 默认给未提供参数的请求传空对象。需要省略原生 JSON-RPC 的 `params` 字段时，传 `omitParams: true`。
+
 Claude SDK 的会话级原生命令通过 `requestAgent()` 调用并传入 `sessionId`。命令包括 `claude/mcp/status`、`claude/mcp/reconnect`、`claude/mcp/toggle`、`claude/mcp/set`、`claude/task/stop`、`claude/account/read`、`claude/session/rename` 和 `claude/session/tag`。每个客户端独立指定 `CLAUDE_CONFIG_DIR` 时，SDK 分叉、重命名或打标签需要同时提供 `nativeOptions.sessionStore`。
+
+通过 `createSession({ mcpServers })` 提供给 Claude SDK 的 MCP 配置会在建会话时生效。同一连接恢复已有会话时，SDK 会重新应用这批配置并重连已存在的服务器。这批配置也会带到按消息分叉的新会话。
+
+### 宿主侧 Agent 消息
+
+Node 宿主可以显式导入 `@yitom/acp-client/messaging`，给已打开的会话分配地址。为每个收件会话提供独立的串行队列，适合让一个 Agent 把工作交给另一个 Agent。
+
+```ts
+import { AcpAgentMessenger } from '@yitom/acp-client/messaging'
+
+const messenger = new AcpAgentMessenger()
+const unregister = messenger.register('claude-reviewer', claudeSession)
+const receipt = messenger.send({
+  requestId: 'review-42',
+  from: 'codex',
+  to: 'claude-reviewer',
+  text: '审查这次会话恢复改动，返回发现的问题。',
+})
+const result = await messenger.wait(receipt.requestId, { timeoutMs: 30_000 })
+if (result.status === 'completed') console.log(result.text)
+unregister()
+```
+
+回执表示消息已进入宿主队列。`wait()` 还可能返回确定失败、投递未确认、等待超时或调用方取消等待。停止等待后，可继续用同一 ID 查询。同一实例保留回执期间，相同 ID 和内容重复发送会拿到原回执。进程重启会丢失队列和回执。
+
+宿主负责注册对象的权限及会话生命周期。为了正确关联流式回复，交给消息模块的会话应由该模块独占发送入口。可以在回执结束且无需继续去重时调用 `forget()` 释放它。
 
 ### 官方 ACP Registry 动态生态与探活（`@yitom/acp-client/plugin`）
 
@@ -359,7 +387,7 @@ if (!opened.ok) {
 | `tool_call` | `toolCallId`、`phase`，Agent 提供时还有 `status` 和 `title` |
 | `config_options` | 归一化的 `options` |
 | `provider_notice` | 结构化供应商通知（`kind`: `'quota' \| 'retry' \| 'info' \| 'warning' \| 'error'`、`message`） |
-| `context_usage` | 上下文窗口用量（`usedTokens`、`maxTokens`、`inputTokens`、`outputTokens`、`costUsd`） |
+| `context_usage` | 上下文窗口用量（`usedTokens`、`maxTokens`、`inputTokens`、`outputTokens`、`cachedReadTokens`、`cachedWriteTokens`、`costUsd`；自动兼容标准 ACP `usage_update`、`PromptResponse.usage` 及原生协议上报） |
 | `subagent_update` | 子 Agent 状态与摘要。OpenCode 和 Antigravity 的子会话通知还可携带 `parentAgentId`、`childUpdate`、`started` 或 `tokens`。事件通过根会话的订阅交付，子会话的文本和工具事件保留在 `childUpdate` 中。 |
 | `plan_proposed` | Cursor 或 Grok 提议的计划，文本可通过 `text` 读取。 |
 | `thread_goal` | Codex 线程目标的 `state` 和可用时的 `goal`。 |

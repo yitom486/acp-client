@@ -93,6 +93,10 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
   if (method === 'thread/revert') {
+    if (params.beforeTurnId === 'foreign-thread') {
+      send({ id, result: { thread: { id: 'another-thread' } } });
+      return;
+    }
     recorded.revert = params;
     send({ id, result: { thread: { id: params.threadId } } });
     return;
@@ -267,7 +271,10 @@ describe('Codex & Claude native advanced capabilities & first-class session cont
       expect(opened.ok).toBe(true)
       if (!opened.ok) return
       const session = opened.value
-      steer = async () => expect((await session.steer('Focus on tests')).ok).toBe(true)
+      steer = async () => {
+        expect(await session.rewind()).toMatchObject({ ok: false, error: { code: 'INVALID_STATE' } })
+        expect((await session.steer('Focus on tests')).ok).toBe(true)
+      }
 
       const promptRes = await session.prompt('Run analysis')
       expect(promptRes.ok).toBe(true)
@@ -294,6 +301,9 @@ describe('Codex & Claude native advanced capabilities & first-class session cont
       expect(forked.ok).toBe(true)
       if (forked.ok) expect(forked.value.sessionId).toBe('thr-adv-forked')
       expect((await session.rewind({ numTurns: 2 })).ok).toBe(true)
+      expect(await session.rewind({ beforeTurnId: 'foreign-thread' }))
+        .toMatchObject({ ok: false, error: { rpcCode: -32603 } })
+      expect(await session.rewind({ beforeTurnId: 'turn-1', numTurns: 2 })).toMatchObject({ ok: false })
       expect((await session.rewind({ beforeTurnId: 'do-not-revert', dryRun: true })).ok).toBe(true)
       expect((await client.requestAgent('debug/legacy-history')).ok).toBe(true)
       expect((await session.rewind({ numTurns: 1 })).ok).toBe(true)

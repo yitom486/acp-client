@@ -97,6 +97,7 @@ interface ClaudeSession {
   opening: Promise<void>
   nativeOptions: RecordValue
   mcpServers?: unknown[]
+  mcpUpdate?: Promise<void>
 }
 
 interface ClaudeLaunch {
@@ -234,8 +235,8 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
           const usage = record(frame.usage)
           const inputTokens = typeof usage.input_tokens === 'number' ? usage.input_tokens : undefined
           const outputTokens = typeof usage.output_tokens === 'number' ? usage.output_tokens : undefined
-          const cacheRead = typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0
-          const cacheCreate = typeof usage.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : 0
+          const cacheRead = typeof usage.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : undefined
+          const cacheCreate = typeof usage.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : undefined
           const modelUsage = record(frame.modelUsage)
           let maxTokens: number | undefined
           for (const val of Object.values(modelUsage)) {
@@ -247,7 +248,7 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
           }
           const usedTokens =
             inputTokens !== undefined || outputTokens !== undefined
-              ? (inputTokens ?? 0) + (outputTokens ?? 0) + cacheRead + cacheCreate
+              ? (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
               : undefined
           update(sessionId, {
             sessionUpdate: 'context_usage',
@@ -255,6 +256,8 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
             ...(maxTokens !== undefined ? { maxTokens } : {}),
             ...(inputTokens !== undefined ? { inputTokens } : {}),
             ...(outputTokens !== undefined ? { outputTokens } : {}),
+            ...(cacheRead !== undefined ? { cachedReadTokens: cacheRead } : {}),
+            ...(cacheCreate !== undefined ? { cachedWriteTokens: cacheCreate } : {}),
             ...(typeof frame.total_cost_usd === 'number' ? { costUsd: frame.total_cost_usd } : {}),
           })
           session.turn = undefined
@@ -279,6 +282,35 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
         return { id: resolved, session }
       }
 
+      function applySessionMcp(
+        session: ClaudeSession, servers: unknown[], signal: AbortSignal, reconnectUnchanged = false,
+      ): Promise<void> {
+        const operation = (session.mcpUpdate ?? Promise.resolve()).then(async () => {
+          signal.throwIfAborted()
+          const managed = translateMcpServersToClaudeMap(servers)
+          if (servers.length && !managed) throw new JsonRpcResponseError(-32602, 'No usable Claude MCP server configuration')
+          const response = record(await session.query.setMcpServers({
+            ...record(session.nativeOptions.mcpServers), ...managed,
+          }))
+          const failures = Object.keys(record(response.errors))
+          if (failures.length) {
+            throw new JsonRpcResponseError(-32000, `Claude MCP configuration failed for: ${failures.join(', ')}`)
+          }
+          const previous = translateMcpServersToClaudeMap(session.mcpServers) ?? {}
+          session.mcpServers = servers
+          if (reconnectUnchanged && Array.isArray(response.added)) {
+            for (const name of Object.keys(managed ?? {})) {
+              if (Object.hasOwn(previous, name) && !response.added.includes(name)) {
+                signal.throwIfAborted()
+                await session.query.reconnectMcpServer(name)
+              }
+            }
+          }
+        })
+        session.mcpUpdate = operation.then(() => undefined, () => undefined)
+        return operation
+      }
+
       async function replaySession(api: ClaudeAgentSdkModule, id: string, options: SessionLookup, signal: AbortSignal, timeoutMs: number) {
         if (isolatedConfig && !options.sessionStore) {
           for (const item of readClaudeTranscriptMessages(id, { cwd: options.dir, env })) {
@@ -299,10 +331,14 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
         const cwd = string(params.cwd) ?? launch.cwd
         const id = mode === 'new' ? randomUUID() : requiredString(params.sessionId, 'sessionId')
         const nativeOptions = { ...record(params.nativeOptions) }
+        const mcpServers = Array.isArray(params.mcpServers) ? params.mcpServers : undefined
         const reuse = async (existing: ClaudeSession) => {
           if (existing.cwd !== cwd) throw new JsonRpcResponseError(-32602, 'Claude session belongs to another workspace')
           await existing.opening
           signal.throwIfAborted()
+          if (mcpServers && (mcpServers.length || existing.mcpServers?.length)) {
+            await awaitOperation(applySessionMcp(existing, mcpServers, signal, true), 'claude/mcp/set', timeoutMs, signal)
+          }
           if (mode === 'load') await replaySession(api, id, lookup(cwd, existing.nativeOptions), signal, timeoutMs)
           return { sessionId: id, configOptions: buildClaudeConfigOptions(existing.models, existing.model, existing.effort) }
         }
@@ -319,7 +355,6 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
         }
         const input = new PassThrough({ objectMode: true })
         const abort = new AbortController()
-        const mcpServers = translateMcpServersToClaudeMap(params.mcpServers)
         const {
           allowDangerouslySkipPermissions: _blockedSkip,
           pathToClaudeCodeExecutable: _blockedExec,
@@ -339,7 +374,7 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
               resume: mode === 'new' ? undefined : id,
               continue: false, forkSession: false, resumeSessionAt: undefined,
               persistSession: true,
-              mcpServers: { ...record(safeNativeOptions.mcpServers), ...mcpServers },
+              mcpServers: record(safeNativeOptions.mcpServers),
               stderr: launch.onStderrLine,
               canUseTool: async (toolName: string, toolInput: RecordValue,
                 context: { signal: AbortSignal; toolUseID?: string }) => {
@@ -424,13 +459,15 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
           throw error
         }
         const session: ClaudeSession = { cwd, input, query, abort, models: [], opening: Promise.resolve(),
-          model: string(nativeOptions.model), nativeOptions,
-          mcpServers: Array.isArray(params.mcpServers) ? params.mcpServers : undefined }
+          model: string(nativeOptions.model), nativeOptions }
         sessions.set(id, session)
         session.opening = awaitOperation(Promise.resolve().then(() => query.initializationResult()),
           'claude/initialize_session', timeoutMs, signal)
-          .then((init) => {
+          .then(async (init) => {
             session.models = parseClaudeModels(init.models)
+            if (mcpServers?.length) {
+              await awaitOperation(applySessionMcp(session, mcpServers, signal), 'claude/mcp/set', timeoutMs, signal)
+            }
             if (Array.isArray(init.commands)) {
               update(id, { sessionUpdate: 'available_commands_update', availableCommands: init.commands })
             }
@@ -536,6 +573,8 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
           case 'session/fork': {
             const targetCwd = string(params.cwd) ?? session.cwd
             if (targetCwd !== session.cwd) throw new JsonRpcResponseError(-32602, 'Claude SDK forks stay in the source workspace')
+            await session.mcpUpdate
+            signal.throwIfAborted()
             const result = await (await sdk()).forkSession(id, { ...mutableLookup(session), upToMessageId: string(params.upToMessageId) })
             return openSession({ sessionId: result.sessionId, cwd: targetCwd, nativeOptions: session.nativeOptions,
               mcpServers: session.mcpServers }, 'resume', signal, timeoutMs)

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.2] - 2026-12-03
+
+### Added
+- **Codex native session controls**: Exposed `modes` (`read-only`, `auto`, `full-access`) and `session/set_mode` (mapping to `approvalPolicy` + `sandboxPolicy` on `turn/start` with `current_mode_update`), Fast / Service Tier parsing (`serviceTiers` and `additionalSpeedTiers`, exposing `fast` boolean toggle or `service_tier` selector), `collaboration_mode` (`default` / `plan` passed via `collaborationMode`), and automatic `effort`/`serviceTier` reconciliation on model switches in `CodexAppServerTransport`.
+- **Claude native & SDK session controls**: Exposed `modes` (`default`, `acceptEdits`, `plan`, `bypassPermissions`) on `session/new`, `session/resume`, `session/load`, and `session/fork`, implemented `session/set_mode` (`set_permission_mode` + `current_mode_update`) and early `available_commands_update` emission in `ClaudeStreamJsonTransport`, and normalized `rate_limit_event` frames into `provider_notice` (`kind: 'quota'`) across both `ClaudeStreamJsonTransport` and `ClaudeAgentSdkTransport`.
+
+### Fixed
+- **Codex quota reset timestamps**: Preserved full ISO-8601 `resetsAt` timestamps in `probeCodexQuota` instead of truncating dates to `HH:mm`, enabling accurate multi-day countdowns for weekly windows.
+
 ## [0.4.1] - 2026-12-03
 
 ### Fixed

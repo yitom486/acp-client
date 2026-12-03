@@ -3,11 +3,15 @@ import { parseAcpConfigOptions } from './config-options'
 
 export type AcpPromptStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
 export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
+export type AcpProviderNoticeKind = 'quota' | 'retry' | 'error' | 'info'
 
 type SessionUpdateEvent = { sessionId: string; raw: Record<string, unknown>; isReplay?: boolean } & (
   | { type: 'message_delta'; role: 'user' | 'agent' | 'thought'; content: Record<string, unknown>; text?: string }
   | { type: 'tool_call'; toolCallId: string; phase: 'created' | 'updated'; status?: AcpToolCallStatus; title?: string }
   | { type: 'config_options'; options: AcpConfigOption[] }
+  | { type: 'provider_notice'; kind: AcpProviderNoticeKind; message: string; detail?: string; resetsAt?: number }
+  | { type: 'context_usage'; usedTokens?: number; maxTokens?: number }
+  | { type: 'subagent_update'; agentId: string; state?: string; label?: string; error?: string }
   | { type: 'update'; updateType: string }
 )
 

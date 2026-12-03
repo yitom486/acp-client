@@ -52,6 +52,10 @@ export {
 export type {
   AcpRuntimePlugin,
   ReadonlyRuntimeRegistryPort,
+  RuntimeDialectCapability,
+  RuntimeDialectNotificationContext,
+  RuntimeDialectRequestContext,
+  RuntimeDialectSessionUpdateResult,
 } from './ports/runtime-plugin'
 export type {
   HostFsPort,

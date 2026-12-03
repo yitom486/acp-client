@@ -1,10 +1,21 @@
 import type { AcpPermissionOutcome } from '../domain/contracts'
+import type {
+  AcpNormalizedPermissionRequest,
+  AcpPermissionRequestKind,
+  AcpPermissionSecurityWarning,
+} from '../domain/session/permission'
 
 export type PermissionCallback = (payload: {
   sessionId?: string
   toolCall?: { id?: string; title?: string; kind?: string }
   params: Record<string, unknown>
   signal: AbortSignal
+  /** Semantic classification provided by a runtime dialect (defaults to `'permission'`). */
+  kind?: AcpPermissionRequestKind
+  /** When true, hosts with auto-approval policies must still prompt the user. */
+  nonAutoApprovable?: boolean
+  /** Risk warning extracted from provider metadata (e.g. `agy.security.warning`). */
+  securityWarning?: AcpPermissionSecurityWarning
 }) => Promise<AcpPermissionOutcome>
 
 /**
@@ -28,6 +39,7 @@ export class PermissionCoordinator {
       sessionId?: string
       params: Record<string, unknown>
       signal: AbortSignal
+      normalized?: AcpNormalizedPermissionRequest
     },
   ): Promise<AcpPermissionOutcome> {
     const cancelled: AcpPermissionOutcome = { outcome: 'cancelled' }
@@ -45,14 +57,19 @@ export class PermissionCoordinator {
     signal.addEventListener('abort', onAbort, { once: true })
 
     try {
-      const toolCall = (payload.params as { toolCall?: { id?: string; title?: string; kind?: string } })?.toolCall
+      const normalized = payload.normalized
+      const effectiveParams = normalized?.params ?? payload.params
+      const toolCall = (effectiveParams as { toolCall?: { id?: string; title?: string; kind?: string } })?.toolCall
       const outcome = await Promise.race([
         cancellation,
         callback({
           sessionId: payload.sessionId,
           toolCall,
-          params: payload.params,
+          params: effectiveParams,
           signal,
+          ...(normalized ? { kind: normalized.kind } : {}),
+          ...(normalized?.nonAutoApprovable ? { nonAutoApprovable: true } : {}),
+          ...(normalized?.securityWarning ? { securityWarning: normalized.securityWarning } : {}),
         }),
       ])
       return signal.aborted ? cancelled : outcome

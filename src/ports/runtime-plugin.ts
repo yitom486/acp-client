@@ -12,6 +12,10 @@ import type {
   NativeEligibility,
   SessionConfigLayoutSpec,
 } from '../domain/contracts'
+import type { AcpModelVariantFamilies } from '../domain/session/config-options'
+import type { AcpNormalizedPermissionRequest } from '../domain/session/permission'
+import type { AcpAgentCapabilities } from '../domain/session/session-capabilities'
+import type { AcpSessionEvent } from '../domain/session/session-events'
 
 export interface RuntimeEnvOverrides {
   env: Record<string, string | undefined>
@@ -97,6 +101,46 @@ export interface RuntimeErrorCapability {
   classifyError?: RuntimeErrorClassifier
 }
 
+export interface RuntimeDialectRequestContext {
+  sessionId?: string
+  method: 'session/request_permission'
+  params: Record<string, unknown>
+}
+
+export interface RuntimeDialectNotificationContext {
+  sessionId: string
+  raw: Record<string, unknown>
+  isReplay?: boolean
+  now: number
+}
+
+export interface RuntimeDialectSessionUpdateResult {
+  events?: AcpSessionEvent[]
+  /** When true, skip emitting the default normalized event for this raw update. */
+  suppressDefault?: boolean
+}
+
+/**
+ * Runtime-specific ACP dialect hooks for normalizing provider quirks into
+ * standard domain semantics without leaking vendor conditionals into core.
+ */
+export interface RuntimeDialectCapability {
+  /** Classify provider-specific permission requests (e.g. question prompts or risk warnings). */
+  transformPermissionRequest?: (
+    context: RuntimeDialectRequestContext,
+  ) => AcpNormalizedPermissionRequest | undefined
+  /** Extract provider-specific events from a raw `session/update` payload. */
+  transformSessionUpdate?: (
+    context: RuntimeDialectNotificationContext,
+  ) => RuntimeDialectSessionUpdateResult | undefined
+  /** Normalize provider-specific field aliases on `tool_call` / `tool_call_update` payloads. */
+  normalizeToolCallUpdate?: (
+    update: Record<string, unknown>,
+  ) => Record<string, unknown> | undefined
+  /** Collapse/resolve flat per-effort model variants (e.g. `<family>:<level>`) for UI pickers. */
+  modelVariantFamilies?: AcpModelVariantFamilies
+}
+
 /**
  * Self-contained ACP runtime plugin (Driven Adapter port).
  *
@@ -108,11 +152,14 @@ export interface AcpRuntimePlugin {
   readonly id: string
   readonly manifest: AcpRuntimeInfo
   readonly aliases?: readonly string[]
+  /** Static upper-bound capability declarations; handshake may only narrow them. */
+  readonly capabilities?: Partial<AcpAgentCapabilities>
   readonly auth?: RuntimeAuthCapability
   readonly spawn?: RuntimeSpawnCapability
   readonly resources?: RuntimeResourceCapability
   readonly quota?: RuntimeQuotaCapability
   readonly errors?: RuntimeErrorCapability
+  readonly dialect?: RuntimeDialectCapability
   readonly getCustomProvider?: () => Promise<RuntimeCustomProviderResult>
 }
 

@@ -23,6 +23,7 @@ import {
   type SdkRequestTimeoutKind,
 } from '../../../ports'
 import { registerAcpClientHandlers } from './client-handlers'
+import { NdjsonGuardTransform, type NdjsonGuardOptions } from './ndjson-guard-transform'
 
 export {
   ACP_PROMPT_IDLE_TIMEOUT_MS,
@@ -103,10 +104,14 @@ export interface SdkStreamHandle {
  * 直连 child stdio 会把温进程的 fd 一并销毁，下次复用即死；垫层让 close
  * 只吃掉桥，child stdio 原样保留给下次 connect。
  */
-export function createSdkStreamHandle(child: ChildProcessWithoutNullStreams): SdkStreamHandle {
+export function createSdkStreamHandle(
+  child: ChildProcessWithoutNullStreams,
+  guardOptions?: NdjsonGuardOptions,
+): SdkStreamHandle {
+  const stdoutGuard = new NdjsonGuardTransform(guardOptions)
   const stdoutBridge = new PassThrough()
   const stdinBridge = new PassThrough()
-  child.stdout.pipe(stdoutBridge)
+  child.stdout.pipe(stdoutGuard).pipe(stdoutBridge)
   stdinBridge.pipe(child.stdin, { end: false })
   const output = Writable.toWeb(stdinBridge) as unknown as WritableStream<Uint8Array>
   const input = Readable.toWeb(stdoutBridge) as unknown as ReadableStream<Uint8Array>
@@ -118,12 +123,22 @@ export function createSdkStreamHandle(child: ChildProcessWithoutNullStreams): Sd
       if (disposed) return
       disposed = true
       try {
-        child.stdout.unpipe(stdoutBridge)
+        child.stdout.unpipe(stdoutGuard)
+      } catch {
+        // 忽略竞态关闭
+      }
+      try {
+        stdoutGuard.unpipe(stdoutBridge)
       } catch {
         // 忽略竞态关闭
       }
       try {
         stdinBridge.unpipe(child.stdin)
+      } catch {
+        // 忽略竞态关闭
+      }
+      try {
+        stdoutGuard.destroy()
       } catch {
         // 忽略竞态关闭
       }
@@ -153,6 +168,8 @@ export function connectSdkClient(
   runtimeId?: string,
   /** 客户端身份信息（默认 'acp-client'） */
   clientInfo?: { name: string; version?: string },
+  /** Optional stdout NDJSON guard configuration */
+  guardOptions?: NdjsonGuardOptions,
 ): { app: ClientApp; connection: ClientConnection; streamHandle: SdkStreamHandle } {
   if (runtimeId && process.env.NODE_ENV !== 'production') {
     console.info(`[acp:sdk] connect runtime=${runtimeId} pid=${child.pid ?? '?'}`)
@@ -162,7 +179,7 @@ export function connectSdkClient(
     ...(clientInfo?.version ? { version: clientInfo.version } : {}),
   })
   configure(app)
-  const streamHandle = createSdkStreamHandle(child)
+  const streamHandle = createSdkStreamHandle(child, guardOptions)
   const connection = app.connect(streamHandle.stream)
   return { app, connection, streamHandle }
 }
@@ -328,6 +345,11 @@ export function createSdkTransportAdapter(deps: {
         },
         runtimeId,
         clientInfo,
+        {
+          maxLineBytes: handlers.maxLineBytes,
+          onOtherLine: handlers.onDiagnosticLine,
+          onOversizedLine: handlers.onOversizedLine,
+        },
       )
 
       const endpoint: AgentRpcEndpoint = {

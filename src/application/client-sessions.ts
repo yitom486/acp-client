@@ -122,7 +122,22 @@ export class ClientSessions {
   }
 
   onPermission(payload: Parameters<AgentTransportHandlers['onPermission']>[0]) {
-    if (!payload.signal.aborted && payload.sessionId) {
+    let normalized: ReturnType<NonNullable<NonNullable<ClientConfiguration['plugin']['dialect']>['transformPermissionRequest']>>
+    const transform = this.config.plugin.dialect?.transformPermissionRequest
+    if (transform) {
+      try {
+        normalized = transform({
+          sessionId: payload.sessionId,
+          method: 'session/request_permission',
+          params: payload.params,
+        })
+      } catch (error) {
+        this.config.log('warn', 'Runtime dialect transformPermissionRequest failed', error)
+      }
+    }
+
+    const effectiveParams = normalized?.params ?? payload.params
+    if (!payload.signal.aborted && payload.sessionId && normalized?.nonAutoApprovable !== true) {
       const trust = this.trustedMcpBySession.get(payload.sessionId)
       if (
         trust &&
@@ -130,7 +145,7 @@ export class ClientSessions {
         trust.registeredServers.size > 0 &&
         (!trust.mcpHealth || trust.mcpHealth.hasDiscoveredClient)
       ) {
-        const matched = matchTrustedMcpToolPermission(payload.params, trust.rules, {
+        const matched = matchTrustedMcpToolPermission(effectiveParams, trust.rules, {
           registeredServers: trust.registeredServers,
         })
         if (matched) {
@@ -144,7 +159,10 @@ export class ClientSessions {
         }
       }
     }
-    return this.permissions.handleRequest(this.config.callbacks.onPermissionRequest, payload)
+    return this.permissions.handleRequest(this.config.callbacks.onPermissionRequest, {
+      ...payload,
+      ...(normalized ? { normalized } : {}),
+    })
   }
 
   onElicitation(payload: Parameters<NonNullable<AgentTransportHandlers['onElicitation']>>[0]) {

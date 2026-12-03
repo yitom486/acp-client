@@ -66,19 +66,29 @@ export function isSpawnedAcpProcessAlive(handle: SpawnedAcpProcess): boolean {
 }
 
 /**
- * 按 PID 树级联杀（Windows）：趁父进程（PyInstaller 引导器）还活着时沿父子链
- * 把外层引导器 / 内层 Python / harness 一并击杀，避免只杀外层留下孤儿。
+ * 按 PID 树级联杀：
+ * - Windows：趁父进程（如 PyInstaller 引导器）存活时 `taskkill /F /T /PID` 击杀整棵子树；
+ * - POSIX：因为 spawn 时启用了独立进程组（`detached: true`），对 `-pid` 发 `SIGTERM`
+ *   一并终止 Agent 衍生的 MCP server / shell 子进程，杜绝孤儿残留。
  * 仅对确认存活的进程执行，防止误伤已被系统回收复用的 PID。
  */
 function killProcessTree(pid: number): void {
-  if (process.platform !== 'win32') return
+  if (pid <= 0) return
+  if (process.platform === 'win32') {
+    try {
+      spawnSync('taskkill', ['/F', '/T', '/PID', String(pid)], {
+        windowsHide: true,
+        timeout: 8000,
+      })
+    } catch {
+      // taskkill 失败时上层仍有 child.kill() 兜底
+    }
+    return
+  }
   try {
-    spawnSync('taskkill', ['/F', '/T', '/PID', String(pid)], {
-      windowsHide: true,
-      timeout: 8000,
-    })
+    process.kill(-pid, 'SIGTERM')
   } catch {
-    // taskkill 失败时上层仍有 child.kill() 兜底
+    // 进程组已退出或不支持组信号时上层仍有 child.kill() 兜底
   }
 }
 function resolveCommand(runtime: AcpRuntimeInfo): { file: string; shell: boolean } {
@@ -145,6 +155,7 @@ export function spawnAcpProcess(options: SpawnAcpOptions): SpawnedAcpProcess {
     env,
     stdio: ['pipe', 'pipe', 'pipe'],
     shell,
+    detached: process.platform !== 'win32',
     windowsHide: true,
   }) as ChildProcessWithoutNullStreams
 

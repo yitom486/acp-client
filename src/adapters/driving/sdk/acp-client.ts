@@ -22,6 +22,7 @@ import type {
 } from '../../../domain/contracts'
 import type { AcpAvailableCommand } from '../../../domain/session/available-commands'
 import type { AcpTrustedMcpRule } from '../../../domain/session/permission'
+import type { AcpAgentCapabilities } from '../../../domain/session/session-capabilities'
 import type { AcpSessionEventListener } from '../../../domain/session/session-events'
 import type {
   AcpRuntimePlugin,
@@ -149,6 +150,11 @@ export class AcpClient {
 
   get runtimePlugin(): AcpRuntimePlugin {
     return this.engine.runtimePlugin
+  }
+
+  /** Effective capabilities (declared upper bounds narrowed by initialize response when connected). */
+  get capabilities(): AcpAgentCapabilities {
+    return this.engine.capabilities
   }
 
   authenticate(methodId: string): Promise<Result<void, AppError>> {

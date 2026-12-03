@@ -134,7 +134,13 @@ export class ClientConnection {
         ? { ...storedProxy, ...this.config.proxyOverride }
         : storedProxy
       const proxyEnv = this.ports.proxyStore.buildSpawnEnv(effectiveProxy)
-      const baseEnv = this.config.plugin.spawn?.getSpawnEnv?.(effectiveProxy) ?? proxyEnv
+      const pluginEnv = this.config.plugin.spawn?.getSpawnEnv?.(effectiveProxy)
+      const baseEnv = pluginEnv
+        ? {
+            env: { ...(proxyEnv.env ?? {}), ...(pluginEnv.env ?? {}) },
+            envRemove: [...new Set([...(proxyEnv.envRemove ?? []), ...(pluginEnv.envRemove ?? [])])],
+          }
+        : proxyEnv
       const spawnEnv = {
         ...baseEnv,
         env: { ...(baseEnv.env ?? {}), ...this.config.extraEnv },
@@ -219,6 +225,18 @@ export class ClientConnection {
             },
             onActivity: (sessionId) => this.sessions.touchSessionActivity(sessionId),
             onPauseActivity: (sessionId) => this.sessions.pauseSessionActivity(sessionId),
+            onDiagnosticLine: (line) => {
+              this.config.log('warn', 'transport.non_json_stdout_line', {
+                runtimeId: this.config.runtimeInfo.id,
+                line: line.length > 512 ? line.slice(0, 512) : line,
+              })
+            },
+            onOversizedLine: (info) => {
+              this.config.log('error', 'transport.oversized_stdout_line', {
+                runtimeId: this.config.runtimeInfo.id,
+                ...info,
+              })
+            },
             maxReadBytes: this.config.maxReadBytes,
             hostCapabilities: this.config.hostCapabilities,
           },

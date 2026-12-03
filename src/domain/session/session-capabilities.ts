@@ -35,6 +35,88 @@ export function parseMcpHttpSupported(caps: Record<string, unknown>): boolean {
   return mcpCaps?.http === true
 }
 
+export type AcpSteeringMode = 'inject' | 'queue'
+export type AcpForkMode = 'checkpoint' | 'tip' | false
+export type AcpApprovalEnforcement = 'provider' | 'host'
+
+/**
+ * Effective session capabilities for a runtime.
+ * Plugins declare upper bounds statically; handshake responses may only narrow
+ * declared capabilities and never widen them.
+ */
+export interface AcpAgentCapabilities {
+  loadSession: boolean
+  resumeSession: boolean
+  listSessions: boolean
+  closeSession: boolean
+  deleteSession: boolean
+  mcpHttp: boolean
+  imagePrompts: boolean
+  audioPrompts: boolean
+  embeddedContext: boolean
+  steering: AcpSteeringMode
+  compaction: boolean
+  compactionInstructions: boolean
+  fork: AcpForkMode
+  rewind: boolean
+  approvalEnforcement: AcpApprovalEnforcement
+}
+
+const DEFAULT_DECLARED_CAPABILITIES: AcpAgentCapabilities = {
+  loadSession: true,
+  resumeSession: true,
+  listSessions: true,
+  closeSession: true,
+  deleteSession: true,
+  mcpHttp: true,
+  imagePrompts: true,
+  audioPrompts: true,
+  embeddedContext: true,
+  steering: 'queue',
+  compaction: false,
+  compactionInstructions: false,
+  fork: false,
+  rewind: false,
+  approvalEnforcement: 'host',
+}
+
+export function resolveDeclaredCapabilities(
+  declared?: Partial<AcpAgentCapabilities>,
+): AcpAgentCapabilities {
+  return {
+    ...DEFAULT_DECLARED_CAPABILITIES,
+    ...declared,
+  }
+}
+
+/**
+ * Compute live capabilities by narrowing statically declared upper bounds
+ * against `initialize.agentCapabilities`. Live sessions may only narrow,
+ * never widen a capability explicitly disabled by the runtime plugin.
+ */
+export function narrowAgentCapabilities(
+  declared: Partial<AcpAgentCapabilities> | undefined,
+  agentCapabilities?: Record<string, unknown> | null,
+): AcpAgentCapabilities {
+  const upper = resolveDeclaredCapabilities(declared)
+  if (!agentCapabilities || typeof agentCapabilities !== 'object') {
+    return upper
+  }
+  const promptCaps = parsePromptCapabilities(agentCapabilities)
+  return {
+    ...upper,
+    loadSession: upper.loadSession && parseLoadSessionSupported(agentCapabilities),
+    resumeSession: upper.resumeSession && parseResumeSessionSupported(agentCapabilities),
+    listSessions: upper.listSessions && hasSessionCapability(agentCapabilities, 'list'),
+    closeSession: upper.closeSession && hasSessionCapability(agentCapabilities, 'close'),
+    deleteSession: upper.deleteSession && hasSessionCapability(agentCapabilities, 'delete'),
+    mcpHttp: upper.mcpHttp && parseMcpHttpSupported(agentCapabilities),
+    imagePrompts: upper.imagePrompts && promptCaps.image === true,
+    audioPrompts: upper.audioPrompts && promptCaps.audio === true,
+    embeddedContext: upper.embeddedContext && promptCaps.embeddedContext === true,
+  }
+}
+
 export function parsePromptCapabilities(caps: Record<string, unknown>): AcpPromptCapabilities {
   const raw =
     caps.promptCapabilities && typeof caps.promptCapabilities === 'object'

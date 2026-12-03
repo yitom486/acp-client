@@ -110,7 +110,15 @@ export interface AgentTransportHandlers {
   onSessionUpdate: (params: Record<string, unknown>) => void
   onActivity?: (sessionId?: string) => void
   onPauseActivity?: (sessionId?: string) => () => void
+  /** Invoked when a non-JSON-RPC line is diverted from agent stdout. */
+  onDiagnosticLine?: (line: string) => void
+  /** Invoked when a single stdout NDJSON line exceeds `maxLineBytes` and is dropped. */
+  onOversizedLine?: (info: { byteLength: number; prefix: string; requestId?: string | number }) => void
   maxReadBytes?: number
+  /** Maximum permitted single NDJSON line length on agent stdout. */
+  maxLineBytes?: number
+  /** Maximum concurrent Agent -> Client host requests (FS/terminal) allowed in flight. */
+  maxIncomingRequests?: number
   hostCapabilities?: AcpHostCapabilities
 }
 

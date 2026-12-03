@@ -1,6 +1,7 @@
 import type { AcpAgentQuota, AcpConnectionStatus, AcpListSessionsOptions, AcpSessionPage, AppError, AppResourceReport, Result } from '../domain/contracts'
 import type { AcpAvailableCommand } from '../domain/session/available-commands'
 import type { AcpTrustedMcpRule } from '../domain/session/permission'
+import { narrowAgentCapabilities, type AcpAgentCapabilities } from '../domain/session/session-capabilities'
 import type { AcpSessionEventListener } from '../domain/session/session-events'
 import type { AcpRuntimePlugin, AgentInitializeResponse } from '../ports'
 import { resolveClientConfiguration } from './client-configuration'
@@ -55,6 +56,14 @@ export class AcpClientEngine {
 
   get runtimePlugin(): AcpRuntimePlugin {
     return this.plugin
+  }
+
+  /** Effective capabilities (declared upper bounds narrowed by initialize response when connected). */
+  get capabilities(): AcpAgentCapabilities {
+    return narrowAgentCapabilities(
+      this.plugin.capabilities,
+      this.connection.initializeResponse?.agentCapabilities,
+    )
   }
 
   subscribeSession(sessionId: string, listener: AcpSessionEventListener): () => void {

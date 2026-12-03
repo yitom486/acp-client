@@ -6,6 +6,8 @@ import type { AgentTransportHandlers, HostFsPort, HostTerminalPort } from '../..
 
 export { isAcpElicitationResponse, isAcpPermissionOutcome, pickAllowOptionId }
 
+export const DEFAULT_MAX_INCOMING_REQUESTS = 64
+
 export interface AcpClientHandlerDeps extends AgentTransportHandlers {
   fs: HostFsPort
   terminals: HostTerminalPort
@@ -28,7 +30,27 @@ function requireCapability(enabled: boolean | undefined, method: string): void {
  * session/update) onto the official `@agentclientprotocol/sdk` ClientApp.
  */
 export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandlerDeps): void {
-  app.onRequest(methods.client.session.requestPermission, async (ctx) => {
+  const maxIncoming =
+    typeof deps.maxIncomingRequests === 'number' &&
+    Number.isFinite(deps.maxIncomingRequests) &&
+    deps.maxIncomingRequests > 0
+      ? Math.floor(deps.maxIncomingRequests)
+      : DEFAULT_MAX_INCOMING_REQUESTS
+  let activeIncoming = 0
+
+  async function withIncomingLimit<T>(fn: () => Promise<T>): Promise<T> {
+    if (activeIncoming >= maxIncoming) {
+      throw new RequestError(-32009, 'Too many concurrent incoming requests')
+    }
+    activeIncoming += 1
+    try {
+      return await fn()
+    } finally {
+      activeIncoming -= 1
+    }
+  }
+
+  app.onRequest(methods.client.session.requestPermission, (ctx) => withIncomingLimit(async () => {
     const params = ctx.params as unknown as Record<string, unknown>
     const sessionId = typeof params.sessionId === 'string' ? params.sessionId : undefined
     deps.onActivity?.(sessionId)
@@ -52,9 +74,9 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
       resumeActivity?.()
       deps.onActivity?.(sessionId)
     }
-  })
+  }))
 
-  app.onRequest(methods.client.fs.readTextFile, async (ctx) => {
+  app.onRequest(methods.client.fs.readTextFile, (ctx) => withIncomingLimit(async () => {
     requireCapability(deps.hostCapabilities?.readTextFile, 'fs/read_text_file')
     const workspaceRoot = deps.getWorkspaceRoot()
     const filePath = ctx.params.path
@@ -77,9 +99,9 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
     } catch (error) {
       throw toServerError(error, '读取文件失败')
     }
-  })
+  }))
 
-  app.onRequest(methods.client.fs.writeTextFile, async (ctx) => {
+  app.onRequest(methods.client.fs.writeTextFile, (ctx) => withIncomingLimit(async () => {
     requireCapability(deps.hostCapabilities?.writeTextFile, 'fs/write_text_file')
     const workspaceRoot = deps.getWorkspaceRoot()
     const filePath = ctx.params.path
@@ -97,9 +119,9 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
     } catch (error) {
       throw toServerError(error, '写入文件失败')
     }
-  })
+  }))
 
-  app.onRequest(methods.client.terminal.create, async (ctx) => {
+  app.onRequest(methods.client.terminal.create, (ctx) => withIncomingLimit(async () => {
     requireCapability(deps.hostCapabilities?.terminal, 'terminal/create')
     const workspaceRoot = deps.getWorkspaceRoot()
     const sessionId = ctx.params.sessionId
@@ -148,9 +170,9 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
     } catch (error) {
       throw toServerError(error, '创建终端失败')
     }
-  })
+  }))
 
-  app.onRequest(methods.client.terminal.output, async (ctx) => {
+  app.onRequest(methods.client.terminal.output, (ctx) => withIncomingLimit(async () => {
     requireCapability(deps.hostCapabilities?.terminal, 'terminal/output')
     const terminalId = ctx.params.terminalId
     const sessionId =
@@ -164,9 +186,9 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
     } catch (error) {
       throw toServerError(error, '读取终端输出失败')
     }
-  })
+  }))
 
-  app.onRequest(methods.client.terminal.waitForExit, async (ctx) => {
+  app.onRequest(methods.client.terminal.waitForExit, (ctx) => withIncomingLimit(async () => {
     requireCapability(deps.hostCapabilities?.terminal, 'terminal/wait_for_exit')
     const terminalId = ctx.params.terminalId
     const sessionId =
@@ -180,9 +202,9 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
     } catch (error) {
       throw toServerError(error, '等待终端退出失败')
     }
-  })
+  }))
 
-  app.onRequest(methods.client.terminal.kill, async (ctx) => {
+  app.onRequest(methods.client.terminal.kill, (ctx) => withIncomingLimit(async () => {
     requireCapability(deps.hostCapabilities?.terminal, 'terminal/kill')
     const terminalId = ctx.params.terminalId
     const sessionId =
@@ -196,9 +218,9 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
     } catch (error) {
       throw toServerError(error, '终止终端失败')
     }
-  })
+  }))
 
-  app.onRequest(methods.client.terminal.release, async (ctx) => {
+  app.onRequest(methods.client.terminal.release, (ctx) => withIncomingLimit(async () => {
     requireCapability(deps.hostCapabilities?.terminal, 'terminal/release')
     const terminalId = ctx.params.terminalId
     const sessionId =
@@ -212,9 +234,9 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
     } catch (error) {
       throw toServerError(error, '释放终端失败')
     }
-  })
+  }))
 
-  app.onRequest(methods.client.elicitation.create, async (ctx) => {
+  app.onRequest(methods.client.elicitation.create, (ctx) => withIncomingLimit(async () => {
     const params = ctx.params as unknown as Record<string, unknown>
     const mode = typeof params.mode === 'string' ? params.mode : ''
     const elicitationCap = deps.hostCapabilities?.elicitation
@@ -256,7 +278,7 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
       resumeActivity?.()
       deps.onActivity?.(sessionId)
     }
-  })
+  }))
 
   app.onNotification(methods.client.elicitation.complete, async (ctx) => {
     const params = ctx.params as unknown as Record<string, unknown>

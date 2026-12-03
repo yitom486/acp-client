@@ -1,5 +1,27 @@
 import type { AcpPermissionOutcome } from '../contracts'
 
+export type AcpPermissionRequestKind = 'permission' | 'question' | 'elicitation'
+
+export interface AcpPermissionSecurityWarning {
+  title?: string
+  message?: string
+}
+
+/**
+ * Semantic normalization returned by a runtime dialect for an incoming
+ * `session/request_permission` payload. Dialects classify semantics only;
+ * approval decisions remain with the host and explicit allowlist rules.
+ */
+export interface AcpNormalizedPermissionRequest {
+  kind: AcpPermissionRequestKind
+  /** When true, client-side auto-approval (such as trusted MCP allowlists) must not approve this request. */
+  nonAutoApprovable?: boolean
+  /** Risk warning extracted from provider-specific option metadata (e.g. `agy.security.warning`). */
+  securityWarning?: AcpPermissionSecurityWarning
+  /** Optional normalized request payload forwarded to the host callback. */
+  params?: Record<string, unknown>
+}
+
 function permissionOptionId(option: Record<string, unknown>): string | null {
   if (typeof option.optionId === 'string') return option.optionId
   if (typeof option.id === 'string') return option.id

@@ -1,5 +1,43 @@
 import type { AcpConfigOption, AcpConfigOptionValue } from "../contracts"
 
+export interface AcpModelChoice {
+  id: string
+  label: string
+  description?: string
+}
+
+export interface AcpModelEffortChoice {
+  value: string
+  label: string
+}
+
+export interface AcpAdvertisedModelEfforts {
+  efforts: AcpModelEffortChoice[]
+  defaultEffort?: string
+}
+
+/**
+ * Pure dialect helper for runtimes that expose per-effort model variants
+ * (e.g. `<family>:<level>`) flatly on the `model` config option.
+ */
+export interface AcpModelVariantFamilies {
+  collapseChoices(models: readonly AcpModelChoice[]): AcpModelChoice[]
+  splitCurrent(
+    modelId: string,
+    rawModels: readonly AcpModelChoice[],
+  ): { model: string; effort: string } | null
+  resolveModelId(
+    family: string,
+    effort: string | undefined,
+    rawModels: readonly AcpModelChoice[],
+    currentRawModel?: string,
+  ): string | null
+  efforts(
+    family: string,
+    rawModels: readonly AcpModelChoice[],
+  ): AcpAdvertisedModelEfforts | undefined
+}
+
 /** 选项值 coercion：string 原样（空串视为缺失），number/boolean 转 string；其余返回 null。 */
 function coerceOptionValue(raw: unknown): string | null {
   if (typeof raw === 'string') return raw || null

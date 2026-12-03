@@ -12,7 +12,10 @@ export class SidecarPermissions {
     finish: (outcome: AcpPermissionOutcome, reason?: PermissionCancellation) => void
   }>()
 
-  request({ sessionId, toolCall, params: permParams, signal }: Parameters<PermissionCallback>[0], timeoutMs: number): Promise<AcpPermissionOutcome> {
+  request(
+    { sessionId, toolCall, params: permParams, signal, kind, nonAutoApprovable, securityWarning }: Parameters<PermissionCallback>[0],
+    timeoutMs: number,
+  ): Promise<AcpPermissionOutcome> {
     if (signal.aborted) return Promise.resolve({ outcome: 'cancelled' })
     const requestId = `req_${randomUUID()}`
     return new Promise<AcpPermissionOutcome>((resolve) => {
@@ -33,7 +36,14 @@ export class SidecarPermissions {
       this.pending.set(requestId, { params: permParams, finish })
       signal.addEventListener('abort', onAbort, { once: true })
       sendNotification('permission/request', {
-        requestId, sessionId, toolCall, params: permParams, options: permParams.options,
+        requestId,
+        sessionId,
+        toolCall,
+        params: permParams,
+        options: permParams.options,
+        ...(kind ? { kind } : {}),
+        ...(nonAutoApprovable ? { nonAutoApprovable: true } : {}),
+        ...(securityWarning ? { securityWarning } : {}),
       })
     })
   }

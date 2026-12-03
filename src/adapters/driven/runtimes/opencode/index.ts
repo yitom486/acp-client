@@ -12,6 +12,7 @@ import {
   resolveOpencodeAuthFile,
   type OpencodePathOverrides,
 } from '../_shared/opencode-auth'
+import { classifyOpencodeError, opencodeDialect } from '../_shared/opencode-dialect'
 import { isWindowsPlatform } from '../_shared/platform'
 import { probeOpencodeQuota } from './quota'
 
@@ -133,4 +134,8 @@ export const opencodeRuntimePlugin: AcpRuntimePlugin = {
   quota: {
     probeQuota: () => probeOpencodeQuota('opencode'),
   },
+  errors: {
+    classifyError: classifyOpencodeError,
+  },
+  dialect: opencodeDialect,
 }

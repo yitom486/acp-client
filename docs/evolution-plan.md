@@ -200,5 +200,6 @@ export interface RuntimeDialectCapability {
 - [x] 细化 `AgentTransportPort` 协议抽象，支持插件声明 `AcpRuntimePlugin.transport` 注入自定义原生 Transport
 - [x] 实现 `CodexAppServerTransport`（直连本机 `codex app-server`，零 `bunx` 依赖）与 `codex-native` 插件
 - [x] 实现 `ClaudeStreamJsonTransport`（直连本机 `claude` CLI 原生 `stream-json` 双向控制协议，零 `bunx` / 零额外 SDK 依赖）与 `claude-native` 插件
-- [ ] 实现 `JsonlRpcTransport`（接入 `pi` 等轻量 JSONL Agent）
-- [ ] 更新 Sidecar 协议与 `docs/api-reference.md` / `docs/adding-an-agent.md`，保持 `src/architecture-boundaries.test.ts` 全绿
+- [x] 实现 `PiJsonlRpcTransport`（直连本机 `pi --mode rpc` 原生 JSONL-RPC，零桥接包）与 `pi-native` 插件
+- [x] 补齐主力 ACP 运行时方言（`cursor` / `opencode` / `opencode-v2` / `copilot`）与能力声明矩阵
+- [x] 更新 Sidecar 协议与 `docs/api-reference.md` / `docs/adding-an-agent.md`，保持 `src/architecture-boundaries.test.ts` 全绿

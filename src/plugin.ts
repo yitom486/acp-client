@@ -29,6 +29,7 @@ export {
 } from './adapters/driven/transport/ndjson-jsonrpc-peer'
 export { createCodexAppServerTransport } from './adapters/driven/transport/codex-app-server-transport'
 export { createClaudeStreamJsonTransport } from './adapters/driven/transport/claude-stream-json-transport'
+export { createPiJsonlRpcTransport } from './adapters/driven/transport/pi-jsonl-rpc-transport'
 export { prepareCompatibilityResources } from './adapters/driven/resources/runtime-bindings'
 export {
   digestAppResources,

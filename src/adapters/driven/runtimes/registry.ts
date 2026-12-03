@@ -22,6 +22,7 @@ import { deepseekRuntimePlugin } from './deepseek'
 import { geminiRuntimePlugin } from './gemini'
 import { opencodeRuntimePlugin } from './opencode'
 import { opencodeV2RuntimePlugin } from './opencode-v2'
+import { piNativeRuntimePlugin } from './pi'
 
 export const BUILTIN_RUNTIME_PLUGINS: readonly AcpRuntimePlugin[] = [
   codexRuntimePlugin,
@@ -36,6 +37,7 @@ export const BUILTIN_RUNTIME_PLUGINS: readonly AcpRuntimePlugin[] = [
   deepseekRuntimePlugin,
   antigravityCliRuntimePlugin,
   agyRuntimePlugin,
+  piNativeRuntimePlugin,
 ] as const
 
 function createFallbackPlugin(runtimeId: string): AcpRuntimePlugin {

@@ -62,10 +62,29 @@ export interface AcpRuntimePlugin {
       nextAction?: AcpErrorNextAction
     } | undefined
   }
+
+  /** [可选] 插件声明的静态能力上限（握手后只窄化、不放宽） */
+  readonly capabilities?: Partial<AcpAgentCapabilities>
+
+  /** [可选] 厂商协议方言层（隔离非标权限、通知、工具载荷与模型家族差异） */
+  readonly dialect?: RuntimeDialectCapability
+
+  /** [可选] 自定义原生协议传输适配器（缺省走标准 ACP Transport） */
+  readonly transport?: AgentTransportPort
 }
 ```
 
 建议同时在 `manifest` 中诚实声明 `supportTier`（`'tier1-verified' | 'tier2-contract' | 'experimental'`）和可选的 `verifiedVersions`（已验证的版本号列表），避免将厂商特有补丁与未验证版本直接混入通用的 `src/application/` 状态机。
+
+### 扩展能力说明
+
+- **协议方言（`dialect`）**：将单厂商的非标协议怪癖收敛在 `src/adapters/driven/runtimes/<id>/dialect.ts`（跨多个运行时共用逻辑放在 `runtimes/_shared/`）：
+  - `transformPermissionRequest`：识别伪装成权限的交互提问（如 `antigravity-cli` 的 `interaction_*`、`cursor` 的 `__ask_question_skip__`），标记 `{ kind: 'question', nonAutoApprovable: true }` 并提取风险提示（`securityWarning`），防止任何自动放行策略误批用户提问；
+  - `transformSessionUpdate`：将厂商私有通知或 `_meta` 扩展映射为标准事件（`provider_notice` / `context_usage` / `subagent_update`）；
+  - `normalizeToolCallUpdate`：统一非标工具输出字段为标准 `stdout` / `exitCode` / `command`；
+  - `normalizeModelCatalog`：将带思考强度后缀的模型列表折叠为标准模型家族（`AcpModelVariantFamilies`）。
+- **自定义原生 Transport（`transport`）**：如果目标 Agent 提供比 ACP 桥接更直接的官方 stdio 协议，可实现 `AgentTransportPort` 并直接挂在 `plugin.transport` 上（如内置的 `codex-native`、`claude-native`、`pi-native`），仍完整复用 `AcpClient` 的生命周期、审批协调、活动超时与事件流，且**命令解析必须严格遵循本机 `PATH` 优先**。
+- **官方 ACP Registry 零代码接入**：对于尚未手写插件的标准 ACP Agent，可直接通过 `@yitom/acp-client/plugin` 提供的 `HttpAcpRegistryCatalog` + `registerRegistryAgents` 从官方 Registry 动态注册，内置精选插件会自动优先保留不被覆盖。
 
 ---
 

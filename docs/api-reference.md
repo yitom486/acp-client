@@ -50,6 +50,7 @@ const client = new AcpClient(options: AcpClientOptions)
   - 是否已成功建连且持有就绪的 RPC 客户端
 - `agent` 的类型为 `unknown`。连接后返回传输适配器提供的原生上下文或 RPC 端点，断开时返回 `null`。
 - `runtimePlugin` 返回客户端选用的 `AcpRuntimePlugin`。
+- `capabilities: AcpAgentCapabilities`：当前连接解析后的能力矩阵（结合插件静态声明上限与 `initialize` 握手结果，遵循“只窄化、不放宽”原则，含 `steering`、`compaction`、`compactionInstructions`、`fork`、`rewind`、`imagePrompts`、`approvalEnforcement` 及会话生命周期能力）。
 
 ### 核心方法
 
@@ -136,8 +137,15 @@ export interface AcpClientCallbacks {
     toolCall?: { id?: string; title?: string; kind?: string }
     params: Record<string, unknown>
     signal: AbortSignal
+    /** 运行时方言归一化后的请求语义（默认 `'permission'`，伪装提问为 `'question'`） */
+    kind?: 'permission' | 'question' | 'elicitation'
+    /** 为 true 时不可被任何自动审批规则（含 trustedMcpTools）放行，必须弹窗由用户确认 */
+    nonAutoApprovable?: boolean
+    /** 从厂商私有元数据提取的安全提醒（如 `agy.security.warning`） */
+    securityWarning?: { title?: string; message?: string }
   }) => Promise<{ outcome: 'selected'; optionId: string } | { outcome: 'cancelled' }>
   // 展示 params.options，返回用户选择的 optionId。signal 中止时关闭审批界面。
+  // Sidecar `permission/request` 请求同步透传 `kind`、`nonAutoApprovable` 与 `securityWarning` 可选字段。
 
   /** 交互式表单 / URL 提问回调（ACP `elicitation/create`） */
   onElicitationRequest?: (payload: {
@@ -175,6 +183,21 @@ export interface AcpClientCallbacks {
 - `DEFAULT_RUNTIME_REGISTRY`、`BUILTIN_ACP_RUNTIMES`、`listAcpRuntimes(registry?)`、`getAcpRuntime(runtimeId, registry?)`（主入口可用）：只读列出与查询内置运行时启动模板；每个内置 `AcpRuntimeInfo` 均声明 `supportTier`（`'tier1-verified' | 'tier2-contract' | 'experimental'`）与可选 `verifiedVersions`。
 - `getRuntimePlugin(runtimeId, registry?)`（`@yitom/acp-client/plugin`）：按 ID 或别名解析插件。未知 ID 会返回通用插件。
 - `createRuntimeRegistry(plugins?)` / `createBuiltinRuntimeRegistry(extraPlugins?)`（`@yitom/acp-client/plugin`）：创建独立的可注册实例，也可调用 `DEFAULT_RUNTIME_REGISTRY.clone()` 获取可变副本。
+
+### 内置原生直连运行时（零 `bunx` 依赖）
+
+除标准 ACP 运行时外，内置注册表还提供三个直接对接厂商原生 stdio 协议的高性能运行时（均严格遵循**本机 `PATH` 优先**）：
+
+- `codex-native`：直连本机 `codex app-server` JSON-RPC 协议（支持 `codex/*` 原始请求透传）；
+- `claude-native`：直连本机 `claude` CLI 原生 `stream-json` 双向控制协议（零额外 SDK 依赖，支持 `claude/*` 控制请求透传）；
+- `pi-native`（别名 `pi`）：直连本机 `pi --mode rpc` 原生 JSONL-RPC 协议（支持 `pi/*` 命令透传）。
+
+### 官方 ACP Registry 动态生态与探活（`@yitom/acp-client/plugin`）
+
+- `HttpAcpRegistryCatalog`：拉取官方 ACP Registry（`registry.json`），带内存 TTL、磁盘缓存与离线降级；
+- `NodeManagedRuntimeInstaller`：可选托管安装器（`binary` 下载含 SHA-256 校验与符号链接防逃逸，`npx`/`uvx` 透传），在 `resolveLocalOrManagedCommand` 中始终保持**本机已安装命令优先**；
+- `createPluginFromRegistryAgent` / `registerRegistryAgents`：将官方 Registry 条目批量注册到独立 `RuntimeRegistry`，默认不覆盖已内置的精选插件；
+- `BinaryCompatibilityProbe`：基于二进制 `size:mtimeMs` 指纹与一次性临时目录执行无副作用 `initialize` 兼容性探活并持久化缓存。
 
 ### 从 0.1.x 迁移
 
@@ -317,6 +340,9 @@ if (!opened.ok) {
 | `message_delta` | `role`、`content`，文本消息还有 `text` |
 | `tool_call` | `toolCallId`、`phase`，Agent 提供时还有 `status` 和 `title` |
 | `config_options` | 归一化的 `options` |
+| `provider_notice` | 结构化供应商通知（`kind`: `'quota' \| 'retry' \| 'info' \| 'warning' \| 'error'`、`message`） |
+| `context_usage` | 上下文窗口用量（`usedTokens`、`maxTokens`、`inputTokens`、`outputTokens` 等） |
+| `subagent_update` | 子 Agent 状态与摘要（`subagentId`、`status`、`title`、`summary`） |
 | `update` | `updateType` 和原始更新，适用于其他 ACP 更新与扩展 |
 | `prompt_finished` | Agent 返回的 `stopReason` 和响应 |
 | `prompt_failed` | SDK 的结构化 `error` |

@@ -2,6 +2,7 @@ import { OPENCODE_CLI_NPM_PACKAGE } from '../../../../domain/contracts'
 import type { AcpRuntimePlugin } from '../../../../ports'
 import { prepareCompatibilityResources } from '../../resources/runtime-bindings'
 import { probeOpencodeAuth } from '../_shared/opencode-auth'
+import { classifyOpencodeError, opencodeDialect } from '../_shared/opencode-dialect'
 
 export const opencodeV2RuntimePlugin: AcpRuntimePlugin = {
   id: 'opencode-v2',
@@ -51,4 +52,8 @@ export const opencodeV2RuntimePlugin: AcpRuntimePlugin = {
       nativeRules: true,
     },
   },
+  errors: {
+    classifyError: classifyOpencodeError,
+  },
+  dialect: opencodeDialect,
 }

@@ -5,6 +5,9 @@ import type { AcpAuthMethod, AcpAuthPreflight } from '../../../../domain/contrac
 import type { AcpRuntimePlugin } from '../../../../ports'
 import { prepareCompatibilityResources } from '../../resources/runtime-bindings'
 import { isWindowsPlatform } from '../_shared/platform'
+import { copilotDialect } from './dialect'
+
+export * from './dialect'
 
 export function resolveCopilotHome(): string {
   const fromEnv = process.env.COPILOT_HOME?.trim()
@@ -43,6 +46,15 @@ export function probeCopilotAuth(): AcpAuthPreflight {
 
 export const copilotRuntimePlugin: AcpRuntimePlugin = {
   id: 'copilot',
+  capabilities: {
+    steering: 'queue',
+    compaction: false,
+    compactionInstructions: false,
+    fork: false,
+    rewind: false,
+    imagePrompts: true,
+    approvalEnforcement: 'host',
+  },
   manifest: {
     id: 'copilot',
     name: 'Copilot',
@@ -80,4 +92,5 @@ export const copilotRuntimePlugin: AcpRuntimePlugin = {
       }),
     },
   },
+  dialect: copilotDialect,
 }

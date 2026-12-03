@@ -6,9 +6,11 @@ import type { AcpAuthMethod, AcpAuthPreflight } from '../../../../domain/contrac
 import type { AcpRuntimePlugin } from '../../../../ports'
 import { prepareCompatibilityResources } from '../../resources/runtime-bindings'
 import { isWindowsPlatform } from '../_shared/platform'
+import { cursorDialect } from './dialect'
 import { probeCursorQuota } from './quota'
 
 export * from './quota'
+export * from './dialect'
 
 /**
  * Cursor 运行时适配器（Cursor 官方 CLI `agent acp`，运行时 id `cursor-cli`）。
@@ -258,6 +260,15 @@ export function probeCursorAuth(overrides?: CursorPathOverrides): AcpAuthPreflig
 export const cursorRuntimePlugin: AcpRuntimePlugin = {
   id: 'cursor-cli',
   aliases: ['cursor'],
+  capabilities: {
+    steering: 'queue',
+    compaction: false,
+    compactionInstructions: false,
+    fork: false,
+    rewind: false,
+    imagePrompts: true,
+    approvalEnforcement: 'host',
+  },
   manifest: {
     id: 'cursor-cli',
     name: 'Cursor',
@@ -293,6 +304,7 @@ export const cursorRuntimePlugin: AcpRuntimePlugin = {
   quota: {
     probeQuota: () => probeCursorQuota(),
   },
+  dialect: cursorDialect,
 }
 
 /**

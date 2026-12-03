@@ -22,6 +22,12 @@ export * from './domain/session/compat-guide'
 
 export * from './adapters/driven/registry'
 export * from './adapters/driven/runtimes/registry'
+export {
+  JsonRpcResponseError,
+  NdjsonJsonRpcPeer,
+  type NdjsonJsonRpcPeerHandlers,
+} from './adapters/driven/transport/ndjson-jsonrpc-peer'
+export { createCodexAppServerTransport } from './adapters/driven/transport/codex-app-server-transport'
 export { prepareCompatibilityResources } from './adapters/driven/resources/runtime-bindings'
 export {
   digestAppResources,

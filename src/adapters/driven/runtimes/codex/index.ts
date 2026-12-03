@@ -28,6 +28,7 @@ export * from './codex-code-mode-home'
 export * from './codex-auth-preflight'
 export * from './codex-provider'
 export * from './codex-provider-home'
+export * from './codex-native'
 
 export async function provisionCustomProviderCodexHome(
   provider: StoredAcpProvider,

@@ -208,7 +208,8 @@ export class ClientConnection {
         processHandle: ManagedAgentProcess,
       ): Promise<Result<{ status: AcpConnectionStatus; init: AgentInitializeResponse }, AppError>> => {
         stage = 'connect'
-        this.connection = this.ports.transport.connect({
+        const transport = this.config.plugin.transport ?? this.ports.transport
+        this.connection = transport.connect({
           process: processHandle,
           runtimeId: this.config.runtimeInfo.id,
           clientInfo: this.config.clientInfo,

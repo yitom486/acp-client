@@ -16,6 +16,7 @@ import type { AcpModelVariantFamilies } from '../domain/session/config-options'
 import type { AcpNormalizedPermissionRequest } from '../domain/session/permission'
 import type { AcpAgentCapabilities } from '../domain/session/session-capabilities'
 import type { AcpSessionEvent } from '../domain/session/session-events'
+import type { AgentTransportPort } from './transport'
 
 export interface RuntimeEnvOverrides {
   env: Record<string, string | undefined>
@@ -160,6 +161,8 @@ export interface AcpRuntimePlugin {
   readonly quota?: RuntimeQuotaCapability
   readonly errors?: RuntimeErrorCapability
   readonly dialect?: RuntimeDialectCapability
+  /** Optional custom transport adapter for native non-ACP protocols (e.g. codex app-server, claude sdk). */
+  readonly transport?: AgentTransportPort
   readonly getCustomProvider?: () => Promise<RuntimeCustomProviderResult>
 }
 

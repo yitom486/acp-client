@@ -197,8 +197,8 @@ export interface RuntimeDialectCapability {
 - [x] 新增基于二进制 `size:mtime` 指纹的隔离目录兼容性探活缓存，逐步替代硬编码 `verifiedVersions`
 
 ### Phase 3：多协议原生直连（能力跃迁）
-- [ ] 细化 `AgentTransportPort` 协议抽象，支持插件声明 `transportKind` 或注入自定义 `AgentTransportPort`
-- [ ] 实现 `ClaudeSdkTransport`（直连本机 `claude` CLI + `@anthropic-ai/claude-agent-sdk`）并映射为统一会话事件与能力
-- [ ] 实现 `CodexAppServerTransport`（直连本机 `codex app-server`）
+- [x] 细化 `AgentTransportPort` 协议抽象，支持插件声明 `AcpRuntimePlugin.transport` 注入自定义原生 Transport
+- [x] 实现 `CodexAppServerTransport`（直连本机 `codex app-server`，零 `bunx` 依赖）与 `codex-native` 插件
+- [ ] 实现 `ClaudeSdkTransport`（直连本机 `claude` CLI + `@anthropic-ai/claude-agent-sdk` 或原生 `stream-json`）并映射为统一会话事件与能力
 - [ ] 实现 `JsonlRpcTransport`（接入 `pi` 等轻量 JSONL Agent）
 - [ ] 更新 Sidecar 协议与 `docs/api-reference.md` / `docs/adding-an-agent.md`，保持 `src/architecture-boundaries.test.ts` 全绿

@@ -1,5 +1,9 @@
 import { err, ok, type AcpConnectionStatus, type AcpErrorStage, type AcpProxySettings, type AppError, type Result } from '../domain/contracts'
-import { hasSessionCapability } from '../domain/session/session-capabilities'
+import {
+  hasSessionCapability,
+  narrowAgentCapabilities,
+  type AcpAgentCapabilities,
+} from '../domain/session/session-capabilities'
 import type { AgentInitializeResponse, AgentRpcEndpoint, AgentTransportConnection, ManagedAgentProcess } from '../ports'
 import type { ClientConfiguration } from './client-configuration'
 import type { ClientResources } from './client-resources'
@@ -49,6 +53,13 @@ export class ClientConnection {
 
   get endpoint(): AgentRpcEndpoint | undefined {
     return this.connection?.endpoint
+  }
+
+  get capabilities(): AcpAgentCapabilities {
+    return narrowAgentCapabilities(
+      this.config.plugin.capabilities,
+      this.initResponse?.agentCapabilities,
+    )
   }
 
   releaseSession(sessionId: string): void {

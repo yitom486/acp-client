@@ -123,6 +123,18 @@ Antigravity CLI 使用运行时 `antigravity-cli`。终端登录可执行 `agy a
 #### `setTrustedMcpTools(rules: AcpTrustedMcpRule[]): Result<void, AppError>`
 动态更新当前会话的受信任 MCP 工具白名单（与 `client.setSessionTrustedMcpTools(sessionId, rules)` 等价），即时生效，无需重启 Agent 进程。Sidecar 对应 `session/set_trusted_mcp_tools`。
 
+#### `steer(text: string, options?: AcpSteerOptions): Promise<Result<unknown, AppError>>`
+在当前轮次运行中注入纠偏/追问指令（需 `client.capabilities.steering === 'inject'`，如 `codex-native` 的 `turn/steer`、`claude-native` 流式 `user` 注入、`pi-native` 的 `steer`；不支持时返回 `ACP_UNSUPPORTED`）。Sidecar 对应 `session/steer`。
+
+#### `fork(options?: AcpForkSessionOptions): Promise<Result<AcpSessionHandle, AppError>>`
+基于当前会话分叉出独立的新会话句柄（需 `client.capabilities.fork !== false`，如 `codex-native` 的 `thread/fork`、`claude-native` 的 `fork_session`）。Sidecar 对应 `session/fork`。
+
+#### `rewind(options?: AcpRewindSessionOptions): Promise<Result<unknown, AppError>>`
+回退历史轮次或文件检查点（需 `client.capabilities.rewind === true`，如 `codex-native` 的 `thread/rollback`、`claude-native` 的 `rewind_files`）。Sidecar 对应 `session/rewind`。
+
+#### `compact(options?: AcpCompactSessionOptions): Promise<Result<unknown, AppError>>`
+触发主动上下文压缩，支持在具备 `compactionInstructions` 能力时传入 `instructions`（如 `codex-native`、`claude-native`、`pi-native`）。Sidecar 对应 `session/compact`。
+
 ---
 
 ## 3. 回调接口 `AcpClientCallbacks`
@@ -196,7 +208,8 @@ export interface AcpClientCallbacks {
 
 - `HttpAcpRegistryCatalog`：拉取官方 ACP Registry（`registry.json`），带内存 TTL、磁盘缓存与离线降级；
 - `NodeManagedRuntimeInstaller`：可选托管安装器（`binary` 下载含 SHA-256 校验与符号链接防逃逸，`npx`/`uvx` 透传），在 `resolveLocalOrManagedCommand` 中始终保持**本机已安装命令优先**；
-- `createPluginFromRegistryAgent` / `registerRegistryAgents`：将官方 Registry 条目批量注册到独立 `RuntimeRegistry`，默认不覆盖已内置的精选插件；
+- `createPluginFromRegistryAgent` / `registerRegistryAgents`：将官方 Registry 条目批量注册到独立 `RuntimeRegistry`，默认不覆盖已内置的精选插件，并自动匹配挂载 **`BUILTIN_REGISTRY_DIALECTS`**（涵盖 `kimi`、`qwen-code`、`grok`、`cline`、`droid`、`codebuddy`、`devin`、`kiro`、`goose`、`hermes`、`omp`、`auggie`、`dsh` 共 13 套厂商方言与错误分类器）；
+- `resolveRegistryDialectBundle(agentId)`：按官方 Registry ID 或别名查询内置方言包；
 - `BinaryCompatibilityProbe`：基于二进制 `size:mtimeMs` 指纹与一次性临时目录执行无副作用 `initialize` 兼容性探活并持久化缓存。
 
 ### 从 0.1.x 迁移
@@ -341,8 +354,8 @@ if (!opened.ok) {
 | `tool_call` | `toolCallId`、`phase`，Agent 提供时还有 `status` 和 `title` |
 | `config_options` | 归一化的 `options` |
 | `provider_notice` | 结构化供应商通知（`kind`: `'quota' \| 'retry' \| 'info' \| 'warning' \| 'error'`、`message`） |
-| `context_usage` | 上下文窗口用量（`usedTokens`、`maxTokens`、`inputTokens`、`outputTokens` 等） |
-| `subagent_update` | 子 Agent 状态与摘要（`subagentId`、`status`、`title`、`summary`） |
+| `context_usage` | 上下文窗口用量（`usedTokens`、`maxTokens`、`inputTokens`、`outputTokens`、`costUsd`） |
+| `subagent_update` | 子 Agent 状态与摘要（`agentId`、`state`、`label`、`summary`、`error`） |
 | `update` | `updateType` 和原始更新，适用于其他 ACP 更新与扩展 |
 | `prompt_finished` | Agent 返回的 `stopReason` 和响应 |
 | `prompt_failed` | SDK 的结构化 `error` |

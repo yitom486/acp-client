@@ -36,6 +36,16 @@ function permissionOptions(params: Record<string, unknown>): Record<string, unkn
     : []
 }
 
+function isValidAnswersMap(answers: unknown): answers is Record<string, string[]> {
+  if (!answers || typeof answers !== 'object' || Array.isArray(answers)) return false
+  const entries = Object.entries(answers as Record<string, unknown>)
+  if (entries.length === 0) return false
+  return entries.every(
+    ([key, val]) =>
+      key.length > 0 && Array.isArray(val) && val.every((item) => typeof item === 'string'),
+  )
+}
+
 /** Accept cancellation or a selection explicitly advertised for this request. */
 export function isAcpPermissionOutcome(
   outcome: unknown,
@@ -44,12 +54,11 @@ export function isAcpPermissionOutcome(
   if (!outcome || typeof outcome !== 'object') return false
   const value = outcome as Record<string, unknown>
   if (value.outcome === 'cancelled') return true
-  return (
-    value.outcome === 'selected' &&
-    typeof value.optionId === 'string' &&
-    value.optionId.length > 0 &&
-    permissionOptions(params).some((option) => permissionOptionId(option) === value.optionId)
-  )
+  if (value.outcome !== 'selected') return false
+  if (value.answers !== undefined && !isValidAnswersMap(value.answers)) return false
+  if (typeof value.optionId !== 'string' || value.optionId.length === 0) return false
+  if (value.answers !== undefined) return true
+  return permissionOptions(params).some((option) => permissionOptionId(option) === value.optionId)
 }
 
 /** Find an allow option after user approval, preferring a one-time grant. */

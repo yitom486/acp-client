@@ -3,9 +3,13 @@ import {
   type AcpClientCallbacks,
   type AcpClientEngineOptions,
   type AcpClientEnginePorts,
+  type AcpCompactSessionOptions,
   type AcpCreateSessionOptions,
   type AcpDisconnectOptions,
+  type AcpForkSessionOptions,
   type AcpPromptOptions,
+  type AcpRewindSessionOptions,
+  type AcpSteerOptions,
 } from '../../../application'
 import { createDefaultAcpPorts } from '../../../bootstrap/default-ports'
 import type {
@@ -32,7 +36,16 @@ import type {
   ReadonlyRuntimeRegistryPort,
 } from '../../../ports'
 
-export type { AcpClientCallbacks, AcpCreateSessionOptions, AcpDisconnectOptions, AcpPromptOptions }
+export type {
+  AcpClientCallbacks,
+  AcpCompactSessionOptions,
+  AcpCreateSessionOptions,
+  AcpDisconnectOptions,
+  AcpForkSessionOptions,
+  AcpPromptOptions,
+  AcpRewindSessionOptions,
+  AcpSteerOptions,
+}
 
 export interface AcpClientOptions extends AcpClientEngineOptions {
   /** Optional isolated runtime registry (defaults to built-in 10 runtimes). */
@@ -67,6 +80,22 @@ export class AcpSessionHandle {
 
   async prompt(promptText: string, options?: AcpPromptOptions): Promise<Result<unknown, AppError>> {
     return this.client.promptSession(this.sessionId, promptText, options)
+  }
+
+  async steer(promptText: string, options?: AcpSteerOptions): Promise<Result<unknown, AppError>> {
+    return this.client.steerSession(this.sessionId, promptText, options)
+  }
+
+  async fork(options?: AcpForkSessionOptions): Promise<Result<AcpSessionHandle, AppError>> {
+    return this.client.forkSession(this.sessionId, options)
+  }
+
+  async rewind(options?: AcpRewindSessionOptions): Promise<Result<unknown, AppError>> {
+    return this.client.rewindSession(this.sessionId, options)
+  }
+
+  async compact(options?: AcpCompactSessionOptions): Promise<Result<unknown, AppError>> {
+    return this.client.compactSession(this.sessionId, options)
   }
 
   get quota(): AcpAgentQuota | undefined {
@@ -246,6 +275,48 @@ export class AcpClient {
 
   setSessionMode(sessionId: string, modeId: string): Promise<Result<unknown, AppError>> {
     return this.engine.setSessionMode(sessionId, modeId)
+  }
+
+  steerSession(
+    sessionId: string,
+    promptText: string,
+    options?: AcpSteerOptions,
+  ): Promise<Result<unknown, AppError>> {
+    return this.engine.steerSession(sessionId, promptText, options)
+  }
+
+  async forkSession(
+    sessionId: string,
+    options?: AcpForkSessionOptions,
+  ): Promise<Result<AcpSessionHandle, AppError>> {
+    const forked = await this.engine.forkSession(sessionId, options)
+    if (!forked.ok) return forked
+    return {
+      ok: true,
+      value: new AcpSessionHandle(
+        forked.value.sessionId,
+        this,
+        forked.value.restoreMethod,
+        forked.value.configOptions,
+        forked.value.resourceReport,
+        forked.value.openReport,
+        forked.value.modes,
+      ),
+    }
+  }
+
+  rewindSession(
+    sessionId: string,
+    options?: AcpRewindSessionOptions,
+  ): Promise<Result<unknown, AppError>> {
+    return this.engine.rewindSession(sessionId, options)
+  }
+
+  compactSession(
+    sessionId: string,
+    options?: AcpCompactSessionOptions,
+  ): Promise<Result<unknown, AppError>> {
+    return this.engine.compactSession(sessionId, options)
   }
 
   setSessionTrustedMcpTools(sessionId: string, rules: AcpTrustedMcpRule[]): Result<void, AppError> {

@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import type { AcpRuntimePlugin } from '../../../../ports'
+import { prepareCompatibilityResources } from '../../resources/runtime-bindings'
 import { createClaudeStreamJsonTransport } from '../../transport/claude-stream-json-transport'
 import { isWindowsPlatform } from '../_shared/platform'
 import { probeClaudeAuth } from './index'
@@ -130,8 +131,32 @@ export const claudeNativeRuntimePlugin: AcpRuntimePlugin = {
   spawn: {
     resolveCommand: () => resolveClaudeCliCommand(),
   },
+  resources: {
+    capability: { entry: null, strategy: 'compatibility', configHome: 'CLAUDE_CONFIG_DIR' },
+    sessionConfigLayout: {
+      kind: 'simple-config',
+      rulesFileName: 'CLAUDE.md',
+      nativeRules: true,
+      buildEnv: ({ configDir }) => ({ CLAUDE_CONFIG_DIR: configDir }),
+    },
+    prepareOverlay: async ({ directory }) =>
+      prepareCompatibilityResources(directory, 'native-entry-not-verified'),
+  },
   quota: {
     probeQuota: () => probeClaudeQuota(),
+  },
+  dialect: {
+    transformPermissionRequest: ({ params }) => {
+      const toolCall = params.toolCall
+      const id =
+        toolCall && typeof toolCall === 'object' && !Array.isArray(toolCall)
+          ? (toolCall as { toolCallId?: unknown }).toolCallId
+          : undefined
+      if (typeof id === 'string' && id.startsWith('interaction_')) {
+        return { kind: 'question', nonAutoApprovable: true }
+      }
+      return undefined
+    },
   },
   transport: createClaudeStreamJsonTransport(),
 }

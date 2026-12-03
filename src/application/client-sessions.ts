@@ -19,7 +19,15 @@ import type { ClientConfiguration } from './client-configuration'
 import type { ClientConnection } from './client-connection'
 import type { ClientResources, ResourceSession } from './client-resources'
 import { ClientSessionEvents } from './client-session-events'
-import type { AcpCreateSessionOptions, AcpPromptOptions, AcpSessionOpened } from './client-types'
+import type {
+  AcpCompactSessionOptions,
+  AcpCreateSessionOptions,
+  AcpForkSessionOptions,
+  AcpPromptOptions,
+  AcpRewindSessionOptions,
+  AcpSessionOpened,
+  AcpSteerOptions,
+} from './client-types'
 import { clientError, rpcFailure } from './client-error'
 import { ElicitationCoordinator } from './elicitation-coordinator'
 import { AcpMcpRecoveryCancelledError, AcpMcpSessionRecovery } from './mcp-session-recovery'
@@ -28,13 +36,17 @@ import { AcpSessionRestoreError, restoreOrCreateAcpSession } from './session-ope
 
 const ACP_METHODS = {
   sessionPrompt: 'session/prompt',
+  sessionSteer: 'session/steer',
+  sessionFork: 'session/fork',
+  sessionRewind: 'session/rewind',
+  sessionCompact: 'session/compact',
   sessionCancel: 'session/cancel',
   sessionSetConfigOption: 'session/set_config_option',
   sessionSetMode: 'session/set_mode',
 } as const
 
 type SessionConnection = Pick<ClientConnection,
-  'endpoint' | 'generation' | 'initializeResponse' | 'isConnected' | 'request' | 'releaseSession'>
+  'capabilities' | 'endpoint' | 'generation' | 'initializeResponse' | 'isConnected' | 'request' | 'releaseSession'>
 
 export class ClientSessions {
   private readonly suppressedSessions = new Map<string, number>()
@@ -226,7 +238,16 @@ export class ClientSessions {
       return cached
     }
     if (this.config.plugin.quota?.probeQuota) {
-      const probed = await this.config.plugin.quota.probeQuota({ sessionId })
+      const endpoint = this.connection.isConnected ? this.connection.endpoint : undefined
+      const probed = await this.config.plugin.quota.probeQuota({
+        sessionId,
+        ...(endpoint
+          ? {
+              requestAgent: <T = unknown>(method: string, params?: unknown) =>
+                endpoint.request<T>(method, params, { timeoutMs: Math.min(this.config.requestTimeoutMs, 15_000) }),
+            }
+          : {}),
+      })
       if (probed) {
         this.quotaCache.set(probed, sessionId)
         return probed
@@ -582,6 +603,120 @@ export class ClientSessions {
     const unavailable = this.sessionOperationError('set_mode', sessionId)
     if (unavailable) return err(unavailable)
     return this.connection.request('set_mode', ACP_METHODS.sessionSetMode, { sessionId, modeId })
+  }
+
+  async steerSession(
+    sessionId: string,
+    promptText: string,
+    options?: AcpSteerOptions,
+  ): Promise<Result<unknown, AppError>> {
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
+      return err(clientError('steer', 'INVALID_ARGUMENT', 'Session ID is required'))
+    }
+    const unavailable = this.sessionOperationError('steer', sessionId)
+    if (unavailable) return err(unavailable)
+    if (this.connection.capabilities.steering !== 'inject') {
+      return err(clientError('steer', 'ACP_UNSUPPORTED', 'Runtime does not support mid-turn steering'))
+    }
+    const prompt = buildPromptContentBlocks(promptText, options)
+    return this.connection.request('steer', ACP_METHODS.sessionSteer, { sessionId, prompt })
+  }
+
+  async forkSession(
+    sessionId: string,
+    options?: AcpForkSessionOptions,
+  ): Promise<Result<AcpSessionOpened, AppError>> {
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
+      return err(clientError('fork_session', 'INVALID_ARGUMENT', 'Session ID is required'))
+    }
+    const unavailable = this.sessionOperationError('fork_session', sessionId)
+    if (unavailable) return err(unavailable)
+    if (this.connection.capabilities.fork === false) {
+      return err(clientError('fork_session', 'ACP_UNSUPPORTED', 'Runtime does not support session forking'))
+    }
+    const res = await this.connection.request<Record<string, unknown>>('fork_session', ACP_METHODS.sessionFork, {
+      sessionId,
+      ...(options?.cwd ? { cwd: options.cwd } : {}),
+      ...(options?.upToMessageId ? { upToMessageId: options.upToMessageId } : {}),
+    })
+    if (!res.ok) return res
+    const forkedId = typeof res.value?.sessionId === 'string' ? res.value.sessionId : ''
+    if (!forkedId) {
+      return err(clientError('fork_session', 'ACP_PROTOCOL_ERROR', 'Agent did not return a forked sessionId'))
+    }
+    const prevLedger = this.sessionLedger.get(sessionId)
+    const resourceSession: ResourceSession = prevLedger
+      ? { ...prevLedger, restoreMethod: 'new', generation: this.connection.generation }
+      : { restoreMethod: 'new', generation: this.connection.generation, skillsExposed: 'none', nativeRules: false }
+    this.sessionLedger.set(forkedId, resourceSession)
+    const prevTrusted = this.trustedMcpBySession.get(sessionId)
+    this.trustedMcpBySession.set(forkedId, {
+      rules: prevTrusted ? [...prevTrusted.rules] : [],
+      registeredServers: prevTrusted ? new Set(prevTrusted.registeredServers) : new Set(),
+      mcpHealth: prevTrusted?.mcpHealth,
+    })
+    this.endedSessions.delete(forkedId)
+    const resourceReport = this.resources.reportSession(resourceSession)
+    return ok({
+      sessionId: forkedId,
+      restoreMethod: 'new',
+      configOptions: res.value.configOptions,
+      resourceReport,
+      openReport: {
+        sessionId: forkedId,
+        requestedSessionId: null,
+        restoreMethod: 'new',
+        sessionRestored: false,
+        restoreAttempts: [],
+        mcpStatus: 'none',
+      },
+    })
+  }
+
+  async rewindSession(
+    sessionId: string,
+    options?: AcpRewindSessionOptions,
+  ): Promise<Result<unknown, AppError>> {
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
+      return err(clientError('rewind_session', 'INVALID_ARGUMENT', 'Session ID is required'))
+    }
+    const unavailable = this.sessionOperationError('rewind_session', sessionId)
+    if (unavailable) return err(unavailable)
+    if (!this.connection.capabilities.rewind) {
+      return err(clientError('rewind_session', 'ACP_UNSUPPORTED', 'Runtime does not support session rewind'))
+    }
+    return this.connection.request('rewind_session', ACP_METHODS.sessionRewind, {
+      sessionId,
+      ...(options?.numTurns !== undefined ? { numTurns: options.numTurns } : {}),
+      ...(options?.userMessageId ? { userMessageId: options.userMessageId } : {}),
+      ...(options?.checkpointId ? { checkpointId: options.checkpointId } : {}),
+      ...(options?.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
+    })
+  }
+
+  async compactSession(
+    sessionId: string,
+    options?: AcpCompactSessionOptions,
+  ): Promise<Result<unknown, AppError>> {
+    if (typeof sessionId !== 'string' || !sessionId.trim()) {
+      return err(clientError('compact_session', 'INVALID_ARGUMENT', 'Session ID is required'))
+    }
+    const unavailable = this.sessionOperationError('compact_session', sessionId)
+    if (unavailable) return err(unavailable)
+    if (!this.connection.capabilities.compaction) {
+      return err(clientError('compact_session', 'ACP_UNSUPPORTED', 'Runtime does not support session compaction'))
+    }
+    const compactCommand = this.config.plugin.dialect?.compactCommand
+    if (compactCommand && !this.config.plugin.transport) {
+      const text = options?.instructions?.trim()
+        ? `${compactCommand} ${options.instructions.trim()}`
+        : compactCommand
+      return this.promptSession(sessionId, text)
+    }
+    return this.connection.request('compact_session', ACP_METHODS.sessionCompact, {
+      sessionId,
+      ...(options?.instructions ? { instructions: options.instructions } : {}),
+    })
   }
 
   /**

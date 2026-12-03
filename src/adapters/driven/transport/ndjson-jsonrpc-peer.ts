@@ -13,6 +13,9 @@ export class JsonRpcResponseError extends Error {
   }
 }
 
+export const DEFAULT_MAX_QUEUED_WRITE_BYTES = 16 * 1024 * 1024
+export const DEFAULT_MAX_INCOMING_RPC_REQUESTS = 64
+
 export interface NdjsonJsonRpcPeerHandlers {
   onNotification?: (method: string, params: Record<string, unknown>) => void
   onRequest?: (
@@ -21,6 +24,8 @@ export interface NdjsonJsonRpcPeerHandlers {
     context: { id: string | number; signal: AbortSignal },
   ) => Promise<unknown>
   onClose?: (error: Error) => void
+  maxQueuedWriteBytes?: number
+  maxIncomingRequests?: number
 }
 
 interface PendingCall {
@@ -80,7 +85,13 @@ export class NdjsonJsonRpcPeer {
     if (this.closed) {
       throw new Error('JSON-RPC peer is closed')
     }
-    this.child.stdin.write(`${JSON.stringify(frame)}\n`)
+    const payload = `${JSON.stringify(frame)}\n`
+    const maxBytes = this.handlers.maxQueuedWriteBytes ?? DEFAULT_MAX_QUEUED_WRITE_BYTES
+    const queued = typeof this.child.stdin.writableLength === 'number' ? this.child.stdin.writableLength : 0
+    if (maxBytes > 0 && queued + Buffer.byteLength(payload, 'utf8') > maxBytes) {
+      throw new Error(`JSON-RPC stdin write queue exceeded ${maxBytes} bytes`)
+    }
+    this.child.stdin.write(payload)
   }
 
   private handleLine(line: string): void {
@@ -144,6 +155,16 @@ export class NdjsonJsonRpcPeer {
     method: string,
     params: Record<string, unknown>,
   ): Promise<void> {
+    const maxIncoming = this.handlers.maxIncomingRequests ?? DEFAULT_MAX_INCOMING_RPC_REQUESTS
+    if (maxIncoming > 0 && this.incomingControllers.size >= maxIncoming) {
+      if (!this.closed) {
+        this.writeFrame({
+          id,
+          error: { code: -32000, message: `Too many concurrent incoming requests (limit: ${maxIncoming})` },
+        })
+      }
+      return
+    }
     const key = String(id)
     const controller = new AbortController()
     this.incomingControllers.set(key, controller)

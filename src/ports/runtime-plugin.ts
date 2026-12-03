@@ -64,8 +64,14 @@ export interface RuntimeResourceCapability {
   sessionConfigLayout?: SessionConfigLayoutSpec
 }
 
+export interface RuntimeQuotaProbeOptions {
+  sessionId?: string
+  /** Optional raw agent RPC requester when the client is currently connected. */
+  requestAgent?: <T = unknown>(method: string, params?: unknown) => Promise<T>
+}
+
 export interface RuntimeQuotaCapability {
-  probeQuota: (options?: { sessionId?: string }) => Promise<AcpAgentQuota | null>
+  probeQuota: (options?: RuntimeQuotaProbeOptions) => Promise<AcpAgentQuota | null>
 }
 
 export interface RuntimeCustomProviderResult {
@@ -140,6 +146,8 @@ export interface RuntimeDialectCapability {
   ) => Record<string, unknown> | undefined
   /** Collapse/resolve flat per-effort model variants (e.g. `<family>:<level>`) for UI pickers. */
   modelVariantFamilies?: AcpModelVariantFamilies
+  /** Slash command used to trigger compaction on standard ACP runtimes (e.g. `'/compact'`, `'/compress'`). */
+  compactCommand?: string
 }
 
 /**

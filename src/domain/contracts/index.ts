@@ -37,7 +37,8 @@ export interface AppError {
 
 export type AcpErrorStage =
   | 'connect' | 'spawn' | 'initialize' | 'authenticate' | 'logout' | 'open_session' | 'mcp_recovery'
-  | 'prompt' | 'cancel' | 'configure' | 'set_mode' | 'list_sessions' | 'close_session' | 'delete_session' | 'agent_request'
+  | 'prompt' | 'steer' | 'cancel' | 'configure' | 'set_mode' | 'list_sessions' | 'close_session'
+  | 'delete_session' | 'fork_session' | 'rewind_session' | 'compact_session' | 'agent_request'
 
 export type AcpErrorNextAction =
   | 'connect' | 'authenticate' | 'check_runtime' | 'check_mcp' | 'check_session'
@@ -116,7 +117,12 @@ export interface AcpConfigOption {
 }
 
 export type AcpPermissionOutcome =
-  | { outcome: 'selected'; optionId: string }
+  | {
+      outcome: 'selected'
+      optionId: string
+      /** Optional multi-question / free-text answers keyed by question id or prompt text. */
+      answers?: Record<string, string[]>
+    }
   | { outcome: 'cancelled' }
 
 /**

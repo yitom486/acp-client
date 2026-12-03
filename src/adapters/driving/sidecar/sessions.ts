@@ -279,6 +279,61 @@ export class SidecarSessions {
         break
       }
 
+      case 'session/steer': {
+        const { sessionId, promptText, images, blocks } = params ?? {}
+        const entry = this.active.get(sessionId)
+        if (!entry) return sendSessionUnavailable(id, 'steer', sessionId)
+        const res = await entry.handle.steer(typeof promptText === 'string' ? promptText : '', {
+          images,
+          blocks,
+        })
+        if (!res.ok) return sendClientError(id, res.error, -32005)
+        sendResponse(id, { result: res.value ?? null })
+        break
+      }
+
+      case 'session/fork': {
+        const current = connection.client
+        const { sessionId, cwd, upToMessageId } = params ?? {}
+        const entry = this.active.get(sessionId)
+        if (!current || !entry) return sendSessionUnavailable(id, 'fork_session', sessionId)
+        const res = await entry.handle.fork({ cwd, upToMessageId })
+        if (!res.ok) return sendClientError(id, res.error, -32003)
+        const forkedHandle = res.value
+        const activeEntry: ActiveSidecarSession = {
+          handle: forkedHandle,
+          configOptions: forkedHandle.configOptions,
+        }
+        this.active.set(forkedHandle.sessionId, activeEntry)
+        this.currentSessionId = forkedHandle.sessionId
+        sendResponse(id, {
+          sessionId: forkedHandle.sessionId,
+          configOptions: activeEntry.configOptions,
+          modelOptions: extractModelOptions(activeEntry.configOptions),
+        })
+        break
+      }
+
+      case 'session/rewind': {
+        const { sessionId, numTurns, userMessageId, checkpointId, dryRun } = params ?? {}
+        const entry = this.active.get(sessionId)
+        if (!entry) return sendSessionUnavailable(id, 'rewind_session', sessionId)
+        const res = await entry.handle.rewind({ numTurns, userMessageId, checkpointId, dryRun })
+        if (!res.ok) return sendClientError(id, res.error, -32006)
+        sendResponse(id, { result: res.value ?? null })
+        break
+      }
+
+      case 'session/compact': {
+        const { sessionId, instructions } = params ?? {}
+        const entry = this.active.get(sessionId)
+        if (!entry) return sendSessionUnavailable(id, 'compact_session', sessionId)
+        const res = await entry.handle.compact({ instructions })
+        if (!res.ok) return sendClientError(id, res.error, -32006)
+        sendResponse(id, { result: res.value ?? null })
+        break
+      }
+
       case 'session/cancel': {
         const { sessionId } = params ?? {}
         const client = connection.client

@@ -10,8 +10,8 @@ type SessionUpdateEvent = { sessionId: string; raw: Record<string, unknown>; isR
   | { type: 'tool_call'; toolCallId: string; phase: 'created' | 'updated'; status?: AcpToolCallStatus; title?: string }
   | { type: 'config_options'; options: AcpConfigOption[] }
   | { type: 'provider_notice'; kind: AcpProviderNoticeKind; message: string; detail?: string; resetsAt?: number }
-  | { type: 'context_usage'; usedTokens?: number; maxTokens?: number }
-  | { type: 'subagent_update'; agentId: string; state?: string; label?: string; error?: string }
+  | { type: 'context_usage'; usedTokens?: number; maxTokens?: number; inputTokens?: number; outputTokens?: number; costUsd?: number }
+  | { type: 'subagent_update'; agentId: string; state?: string; label?: string; summary?: string; error?: string }
   | { type: 'update'; updateType: string }
 )
 
@@ -59,6 +59,41 @@ export function normalizeSessionUpdate(
   }
   if (updateType === 'config_option_update') {
     return { ...base, type: 'config_options', options: parseAcpConfigOptions(update?.configOptions) }
+  }
+  if (updateType === 'provider_notice' && typeof update?.message === 'string') {
+    const kind = update.kind
+    const validKind: AcpProviderNoticeKind =
+      kind === 'quota' || kind === 'retry' || kind === 'error' || kind === 'info' ? kind : 'info'
+    return {
+      ...base,
+      type: 'provider_notice',
+      kind: validKind,
+      message: update.message,
+      ...(typeof update.detail === 'string' ? { detail: update.detail } : {}),
+      ...(typeof update.resetsAt === 'number' ? { resetsAt: update.resetsAt } : {}),
+    }
+  }
+  if (updateType === 'context_usage') {
+    return {
+      ...base,
+      type: 'context_usage',
+      ...(typeof update?.usedTokens === 'number' ? { usedTokens: update.usedTokens } : {}),
+      ...(typeof update?.maxTokens === 'number' ? { maxTokens: update.maxTokens } : {}),
+      ...(typeof update?.inputTokens === 'number' ? { inputTokens: update.inputTokens } : {}),
+      ...(typeof update?.outputTokens === 'number' ? { outputTokens: update.outputTokens } : {}),
+      ...(typeof update?.costUsd === 'number' ? { costUsd: update.costUsd } : {}),
+    }
+  }
+  if (updateType === 'subagent_update' && typeof update?.agentId === 'string') {
+    return {
+      ...base,
+      type: 'subagent_update',
+      agentId: update.agentId,
+      ...(typeof update.state === 'string' ? { state: update.state } : {}),
+      ...(typeof update.label === 'string' ? { label: update.label } : {}),
+      ...(typeof update.summary === 'string' ? { summary: update.summary } : {}),
+      ...(typeof update.error === 'string' ? { error: update.error } : {}),
+    }
   }
   return { ...base, type: 'update', updateType }
 }

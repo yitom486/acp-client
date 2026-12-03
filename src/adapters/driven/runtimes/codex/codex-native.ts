@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import type { AcpRuntimePlugin } from '../../../../ports'
+import { prepareCompatibilityResources } from '../../resources/runtime-bindings'
 import { createCodexAppServerTransport } from '../../transport/codex-app-server-transport'
 import { isWindowsPlatform } from '../_shared/platform'
 import { probeCodexAuth } from './codex-auth-preflight'
@@ -107,8 +108,32 @@ export const codexNativeRuntimePlugin: AcpRuntimePlugin = {
   spawn: {
     resolveCommand: () => resolveCodexCliCommand(),
   },
+  resources: {
+    capability: { entry: 'CODEX_CONFIG', strategy: 'native-overlay', configHome: 'CODEX_HOME' },
+    sessionConfigLayout: {
+      kind: 'simple-config',
+      rulesFileName: 'AGENTS.md',
+      nativeRules: true,
+      buildEnv: ({ configDir }) => ({ CODEX_HOME: configDir }),
+    },
+    prepareOverlay: async ({ directory }) =>
+      prepareCompatibilityResources(directory, 'native-entry-not-verified'),
+  },
   quota: {
     probeQuota: () => probeCodexQuota(),
+  },
+  dialect: {
+    transformPermissionRequest: ({ params }) => {
+      const toolCall = params.toolCall
+      const id =
+        toolCall && typeof toolCall === 'object' && !Array.isArray(toolCall)
+          ? (toolCall as { toolCallId?: unknown }).toolCallId
+          : undefined
+      if (typeof id === 'string' && id.startsWith('interaction_')) {
+        return { kind: 'question', nonAutoApprovable: true }
+      }
+      return undefined
+    },
   },
   transport: createCodexAppServerTransport(),
 }

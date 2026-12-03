@@ -21,6 +21,7 @@ export * from './domain/auth/connect-auth-gate'
 export * from './domain/session/compat-guide'
 
 export * from './adapters/driven/registry'
+export * from './adapters/driven/runtimes/_shared/dialects/catalog'
 export * from './adapters/driven/runtimes/registry'
 export {
   JsonRpcResponseError,

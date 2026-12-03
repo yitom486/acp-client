@@ -148,6 +148,7 @@ export function classifyOpencodeError(
 }
 
 export const opencodeDialect: RuntimeDialectCapability = {
+  compactCommand: '/compact',
   normalizeToolCallUpdate: normalizeOpencodeToolCallUpdate,
   transformSessionUpdate: transformOpencodeSessionUpdate,
 }

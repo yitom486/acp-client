@@ -1,7 +1,7 @@
 import type { AcpAgentQuota, AcpConnectionStatus, AcpListSessionsOptions, AcpSessionPage, AppError, AppResourceReport, Result } from '../domain/contracts'
 import type { AcpAvailableCommand } from '../domain/session/available-commands'
 import type { AcpTrustedMcpRule } from '../domain/session/permission'
-import { narrowAgentCapabilities, type AcpAgentCapabilities } from '../domain/session/session-capabilities'
+import type { AcpAgentCapabilities } from '../domain/session/session-capabilities'
 import type { AcpSessionEventListener } from '../domain/session/session-events'
 import type { AcpRuntimePlugin, AgentInitializeResponse } from '../ports'
 import { resolveClientConfiguration } from './client-configuration'
@@ -11,10 +11,14 @@ import { ClientSessions } from './client-sessions'
 import type {
   AcpClientEngineOptions,
   AcpClientEnginePorts,
+  AcpCompactSessionOptions,
   AcpCreateSessionOptions,
   AcpDisconnectOptions,
+  AcpForkSessionOptions,
   AcpPromptOptions,
+  AcpRewindSessionOptions,
   AcpSessionOpened,
+  AcpSteerOptions,
 } from './client-types'
 
 export type * from './client-types'
@@ -60,10 +64,7 @@ export class AcpClientEngine {
 
   /** Effective capabilities (declared upper bounds narrowed by initialize response when connected). */
   get capabilities(): AcpAgentCapabilities {
-    return narrowAgentCapabilities(
-      this.plugin.capabilities,
-      this.connection.initializeResponse?.agentCapabilities,
-    )
+    return this.connection.capabilities
   }
 
   subscribeSession(sessionId: string, listener: AcpSessionEventListener): () => void {
@@ -150,6 +151,35 @@ export class AcpClientEngine {
 
   setSessionMode(sessionId: string, modeId: string): Promise<Result<unknown, AppError>> {
     return this.sessions.setSessionMode(sessionId, modeId)
+  }
+
+  steerSession(
+    sessionId: string,
+    promptText: string,
+    options?: AcpSteerOptions,
+  ): Promise<Result<unknown, AppError>> {
+    return this.sessions.steerSession(sessionId, promptText, options)
+  }
+
+  forkSession(
+    sessionId: string,
+    options?: AcpForkSessionOptions,
+  ): Promise<Result<AcpSessionOpened, AppError>> {
+    return this.sessions.forkSession(sessionId, options)
+  }
+
+  rewindSession(
+    sessionId: string,
+    options?: AcpRewindSessionOptions,
+  ): Promise<Result<unknown, AppError>> {
+    return this.sessions.rewindSession(sessionId, options)
+  }
+
+  compactSession(
+    sessionId: string,
+    options?: AcpCompactSessionOptions,
+  ): Promise<Result<unknown, AppError>> {
+    return this.sessions.compactSession(sessionId, options)
   }
 
   setSessionTrustedMcpTools(sessionId: string, rules: AcpTrustedMcpRule[]): Result<void, AppError> {

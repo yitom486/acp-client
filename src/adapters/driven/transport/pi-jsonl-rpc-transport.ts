@@ -124,7 +124,12 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
 
       const writeFrame = (frame: Record<string, unknown>) => {
         if (closed) throw new Error('Pi JSONL-RPC transport is closed')
-        child.stdin.write(`${JSON.stringify(frame)}\n`)
+        const payload = `${JSON.stringify(frame)}\n`
+        const queued = typeof child.stdin.writableLength === 'number' ? child.stdin.writableLength : 0
+        if (queued + Buffer.byteLength(payload, 'utf8') > 16 * 1024 * 1024) {
+          throw new Error('Pi stdin write queue exceeded 16777216 bytes')
+        }
+        child.stdin.write(payload)
       }
 
       const emitUpdate = (sessionId: string, update: Record<string, unknown>) => {
@@ -547,6 +552,20 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
 
           if (method === 'session/prompt') {
             return (await runPrompt(rec)) as T
+          }
+
+          if (method === 'session/steer') {
+            const message = extractPromptText(rec)
+            return (await sendCommand('steer', { message }, options?.timeoutMs)) as T
+          }
+
+          if (method === 'session/compact') {
+            const instructions = asString(rec.instructions)
+            return (await sendCommand(
+              'compact',
+              instructions ? { customInstructions: instructions } : {},
+              options?.timeoutMs,
+            )) as T
           }
 
           if (method === 'session/close') {

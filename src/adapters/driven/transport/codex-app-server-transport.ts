@@ -232,6 +232,81 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           return
         }
 
+        if (method === 'item/commandExecution/outputDelta' || method === 'item/fileChange/outputDelta') {
+          const itemId = asString(params.itemId)
+          const delta = typeof params.delta === 'string' ? params.delta : undefined
+          if (itemId && delta) {
+            emitUpdate(threadId, {
+              sessionUpdate: 'tool_call_update',
+              toolCallId: itemId,
+              status: 'in_progress',
+              rawOutput: { delta },
+            })
+          }
+          return
+        }
+
+        if (method === 'item/plan/delta' || method === 'turn/plan/updated') {
+          emitUpdate(threadId, {
+            sessionUpdate: 'plan',
+            ...params,
+          })
+          return
+        }
+
+        if (method === 'thread/tokenUsage/updated') {
+          const usage = asRecord(params.tokenUsage) ?? asRecord(params.usage) ?? params
+          const last = asRecord(usage.last) ?? asRecord(usage.total) ?? usage
+          const total =
+            typeof last.totalTokens === 'number'
+              ? last.totalTokens
+              : typeof last.total_tokens === 'number'
+                ? last.total_tokens
+                : undefined
+          const inputTokens =
+            typeof last.inputTokens === 'number'
+              ? last.inputTokens
+              : typeof last.input_tokens === 'number'
+                ? last.input_tokens
+                : undefined
+          const outputTokens =
+            typeof last.outputTokens === 'number'
+              ? last.outputTokens
+              : typeof last.output_tokens === 'number'
+                ? last.output_tokens
+                : undefined
+          const maxTokens =
+            typeof usage.modelContextWindow === 'number'
+              ? usage.modelContextWindow
+              : typeof usage.contextWindow === 'number'
+                ? usage.contextWindow
+                : undefined
+          const usedTokens =
+            total ?? (inputTokens !== undefined ? inputTokens + (outputTokens ?? 0) : undefined)
+          if (usedTokens !== undefined || maxTokens !== undefined) {
+            emitUpdate(threadId, {
+              sessionUpdate: 'context_usage',
+              ...(usedTokens !== undefined ? { usedTokens } : {}),
+              ...(maxTokens !== undefined ? { maxTokens } : {}),
+              ...(inputTokens !== undefined ? { inputTokens } : {}),
+              ...(outputTokens !== undefined ? { outputTokens } : {}),
+            })
+          }
+          return
+        }
+
+        if (method === 'account/rateLimits/updated') {
+          const msg = asString(params.message) ?? asString(asRecord(params.rateLimits)?.message)
+          if (msg) {
+            emitUpdate(threadId, {
+              sessionUpdate: 'provider_notice',
+              kind: 'quota',
+              message: msg,
+            })
+          }
+          return
+        }
+
         if (method === 'item/started' || method === 'item/completed') {
           const item = asRecord(params.item)
           const itemType = asString(item?.type)
@@ -259,6 +334,22 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             rawInput: item,
             ...(isStarted ? {} : { rawOutput: item }),
           })
+          if (itemType === 'collabAgentToolCall') {
+            const label = asString(item.prompt) ?? asString(item.agentNickname) ?? asString(item.tool)
+            const state = isStarted
+              ? 'running'
+              : item.status === 'failed' || item.error
+                ? 'failed'
+                : 'completed'
+            const errMsg = asString(asRecord(item.error)?.message) ?? asString(item.error)
+            emitUpdate(threadId, {
+              sessionUpdate: 'subagent_update',
+              agentId: itemId,
+              state,
+              ...(label ? { label } : {}),
+              ...(errMsg ? { error: errMsg } : {}),
+            })
+          }
           return
         }
 
@@ -288,6 +379,14 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             asString(params.message) ??
             asString(asRecord(params.error)?.message) ??
             'Codex app-server reported an error'
+          if (params.willRetry === true) {
+            emitUpdate(threadId, {
+              sessionUpdate: 'provider_notice',
+              kind: 'retry',
+              message: errMessage,
+            })
+            return
+          }
           if (active) {
             activeTurns.delete(threadId)
             active.clearTimers()
@@ -332,6 +431,74 @@ export function createCodexAppServerTransport(): AgentTransportPort {
               return { decision: outcome.optionId }
             }
             return { decision: 'cancel' }
+          } finally {
+            resumeTurn?.()
+            resumeActivity?.()
+            handlers.onActivity?.(threadId)
+          }
+        }
+
+        if (method === 'item/tool/requestUserInput') {
+          const threadId = asString(params.threadId)
+          const itemId = asString(params.itemId) ?? String(context.id)
+          const questions = Array.isArray(params.questions) ? params.questions : []
+          const firstQuestion = asRecord(questions[0])
+          const questionId = asString(firstQuestion?.id) ?? 'q1'
+          const promptTitle =
+            asString(firstQuestion?.question) ??
+            asString(firstQuestion?.header) ??
+            'Input requested'
+          const rawOpts = Array.isArray(firstQuestion?.options) ? firstQuestion.options : []
+          const options = rawOpts
+            .map((opt, idx) => {
+              const oRec = asRecord(opt)
+              const label = asString(oRec?.label) ?? asString(oRec?.value)
+              if (!label) return null
+              return {
+                optionId: label,
+                name: label,
+                kind: idx === 0 ? 'allow_once' : 'allow_once',
+                ...(asString(oRec?.description) ? { description: asString(oRec?.description) } : {}),
+              }
+            })
+            .filter(Boolean)
+          const resumeActivity = handlers.onPauseActivity?.(threadId)
+          const active = threadId ? activeTurns.get(threadId) : undefined
+          const resumeTurn = active?.activity?.pause()
+          try {
+            const outcome = await handlers.onPermission({
+              sessionId: threadId,
+              params: {
+                sessionId: threadId,
+                toolCall: {
+                  toolCallId: `interaction_${itemId}`,
+                  title: promptTitle,
+                  kind: 'other',
+                  rawInput: params,
+                },
+                options:
+                  options.length > 0
+                    ? options
+                    : [
+                        { optionId: 'yes', name: 'Yes', kind: 'allow_once' },
+                        { optionId: 'no', name: 'No', kind: 'reject_once' },
+                      ],
+              },
+              signal: context.signal,
+            })
+            if (outcome.outcome === 'selected') {
+              if (outcome.answers && Object.keys(outcome.answers).length > 0) {
+                return {
+                  answers: Object.fromEntries(
+                    Object.entries(outcome.answers).map(([k, v]) => [k, { answers: v }]),
+                  ),
+                }
+              }
+              if (outcome.optionId) {
+                return { answers: { [questionId]: { answers: [outcome.optionId] } } }
+              }
+            }
+            return { answers: {} }
           } finally {
             resumeTurn?.()
             resumeActivity?.()
@@ -402,11 +569,12 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             version: asString(serverInfo?.version) ?? asString(rawInit?.version),
           },
           agentCapabilities: {
-            loadSession: false,
+            loadSession: true,
             sessionCapabilities: {
               resume: {},
               list: {},
               close: {},
+              delete: {},
             },
             promptCapabilities: {
               image: true,
@@ -414,7 +582,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
               embeddedContext: true,
             },
             mcpCapabilities: {
-              http: false,
+              http: true,
             },
           },
         }
@@ -431,6 +599,29 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           mode === 'resume'
             ? { threadId: asString(params.sessionId), cwd }
             : { cwd, threadSource: 'user' }
+        if (Array.isArray(params.mcpServers) && params.mcpServers.length > 0) {
+          const mcpConfig: Record<string, Record<string, unknown>> = {}
+          for (const entry of params.mcpServers) {
+            const s = asRecord(entry)
+            const name = asString(s?.name)
+            if (!name || !s) continue
+            if (asString(s.url)) {
+              mcpConfig[name] = {
+                url: asString(s.url),
+                ...(Array.isArray(s.headers) ? { headers: s.headers } : {}),
+              }
+            } else if (asString(s.command)) {
+              mcpConfig[name] = {
+                command: asString(s.command),
+                ...(Array.isArray(s.args) ? { args: s.args } : {}),
+                ...(Array.isArray(s.env) ? { env: s.env } : {}),
+              }
+            }
+          }
+          if (Object.keys(mcpConfig).length > 0) {
+            rpcParams.config = { mcp_servers: mcpConfig }
+          }
+        }
 
         const res = asRecord(
           await peer.request(rpcMethod, rpcParams, {
@@ -580,8 +771,93 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           if (method === 'session/new') {
             return (await openThread('new', rec, options?.timeoutMs)) as T
           }
-          if (method === 'session/resume' || method === 'session/load') {
+          if (method === 'session/resume') {
             return (await openThread('resume', rec, options?.timeoutMs)) as T
+          }
+          if (method === 'session/load') {
+            const opened = await openThread('resume', rec, options?.timeoutMs)
+            const threadId = asString(opened.sessionId)
+            if (threadId) {
+              const threadData = asRecord(
+                await peer
+                  .request('thread/read', { threadId, includeTurns: true }, { timeoutMs: options?.timeoutMs ?? 15_000 })
+                  .catch(() => null),
+              )
+              const thread = asRecord(threadData?.thread) ?? threadData
+              const turns = Array.isArray(thread?.turns) ? thread.turns : []
+              for (const rawTurn of turns) {
+                const items = Array.isArray(asRecord(rawTurn)?.items) ? (asRecord(rawTurn)!.items as unknown[]) : []
+                for (const rawItem of items) {
+                  const item = asRecord(rawItem)
+                  const type = asString(item?.type)
+                  const text = asString(item?.text)
+                  if (type === 'userMessage' && text) {
+                    emitUpdate(threadId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text } })
+                  } else if (type === 'agentMessage' && text) {
+                    emitUpdate(threadId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
+                  }
+                }
+              }
+            }
+            return opened as T
+          }
+          if (method === 'session/delete') {
+            const threadId = asString(rec.sessionId)
+            if (threadId) {
+              sessionOptions.delete(threadId)
+              await peer.request('thread/archive', { threadId }, { timeoutMs: options?.timeoutMs ?? 10_000 })
+            }
+            return {} as T
+          }
+          if (method === 'session/steer') {
+            const threadId = asString(rec.sessionId)
+            if (!threadId) throw new Error('session/steer requires sessionId')
+            const active = activeTurns.get(threadId)
+            const input = translatePromptBlocksToCodexInput(rec)
+            return (await peer.request(
+              'turn/steer',
+              {
+                threadId,
+                ...(active?.turnId ? { expectedTurnId: active.turnId } : {}),
+                input,
+              },
+              options,
+            )) as T
+          }
+          if (method === 'session/fork') {
+            const threadId = asString(rec.sessionId)
+            if (!threadId) throw new Error('session/fork requires sessionId')
+            const forked = asRecord(
+              await peer.request(
+                'thread/fork',
+                {
+                  threadId,
+                  ...(asString(rec.cwd) ? { cwd: asString(rec.cwd) } : {}),
+                },
+                options,
+              ),
+            )
+            const forkedId = asString(asRecord(forked?.thread)?.id) ?? asString(forked?.threadId)
+            if (!forkedId) throw new Error('codex app-server thread/fork returned no thread id')
+            const prevOpts = sessionOptions.get(threadId)
+            const model = asString(forked?.model) ?? prevOpts?.model
+            const effort = asString(forked?.reasoningEffort) ?? asString(forked?.effort) ?? prevOpts?.effort
+            sessionOptions.set(forkedId, { model, effort })
+            return {
+              sessionId: forkedId,
+              configOptions: buildCodexConfigOptions(cachedModels, model, effort),
+            } as T
+          }
+          if (method === 'session/rewind') {
+            const threadId = asString(rec.sessionId)
+            if (!threadId) throw new Error('session/rewind requires sessionId')
+            const numTurns = typeof rec.numTurns === 'number' && rec.numTurns > 0 ? Math.floor(rec.numTurns) : 1
+            return (await peer.request('thread/rollback', { threadId, numTurns }, options)) as T
+          }
+          if (method === 'session/compact') {
+            const threadId = asString(rec.sessionId)
+            if (!threadId) throw new Error('session/compact requires sessionId')
+            return (await peer.request('thread/compact/start', { threadId }, options)) as T
           }
           if (method === 'session/list') {
             const listed = asRecord(

@@ -59,21 +59,84 @@ function parseClaudeModels(raw: unknown): AcpConfigOptionValue[] {
   return out
 }
 
+const CLAUDE_MAX_QUEUED_WRITE_BYTES = 16 * 1024 * 1024
+
+const CLAUDE_EFFORT_THINKING_TOKENS: Readonly<Record<string, number>> = {
+  off: 0,
+  low: 4_000,
+  medium: 10_000,
+  high: 32_000,
+  max: 64_000,
+}
+
 function buildClaudeConfigOptions(
   models: readonly AcpConfigOptionValue[],
   currentModel?: string,
+  currentEffort?: string,
 ): AcpConfigOption[] {
-  if (models.length === 0 && !currentModel) return []
-  return [
-    {
+  const out: AcpConfigOption[] = []
+  if (models.length > 0 || currentModel) {
+    out.push({
       configId: 'model',
       name: 'Model',
       category: 'model',
       type: 'select',
       ...(currentModel ? { currentValue: currentModel } : models[0] ? { currentValue: models[0].value } : {}),
       ...(models.length > 0 ? { options: [...models] } : {}),
-    },
-  ]
+    })
+  }
+  out.push({
+    configId: 'effort',
+    name: 'Thinking budget',
+    category: 'thought_level',
+    type: 'select',
+    currentValue: currentEffort ?? 'medium',
+    options: Object.keys(CLAUDE_EFFORT_THINKING_TOKENS).map((v) => ({ value: v, name: v })),
+  })
+  return out
+}
+
+function translateMcpServersToClaudeMap(rawServers: unknown): Record<string, Record<string, unknown>> | null {
+  if (!Array.isArray(rawServers) || rawServers.length === 0) return null
+  const out: Record<string, Record<string, unknown>> = {}
+  for (const entry of rawServers) {
+    const rec = asRecord(entry)
+    const name = asString(rec?.name)
+    if (!name || !rec) continue
+    if (asString(rec.url)) {
+      const headers: Record<string, string> = {}
+      if (Array.isArray(rec.headers)) {
+        for (const h of rec.headers) {
+          const hRec = asRecord(h)
+          const k = asString(hRec?.name)
+          const v = typeof hRec?.value === 'string' ? hRec.value : undefined
+          if (k && v !== undefined) headers[k] = v
+        }
+      }
+      out[name] = {
+        type: rec.type === 'sse' ? 'sse' : 'http',
+        url: asString(rec.url),
+        ...(Object.keys(headers).length > 0 ? { headers } : {}),
+      }
+    } else if (asString(rec.command)) {
+      const env: Record<string, string> = {}
+      if (Array.isArray(rec.env)) {
+        for (const e of rec.env) {
+          const eRec = asRecord(e)
+          const k = asString(eRec?.name)
+          const v = typeof eRec?.value === 'string' ? eRec.value : undefined
+          if (k && v !== undefined) env[k] = v
+        }
+      }
+      out[name] = {
+        type: 'stdio',
+        command: asString(rec.command),
+        ...(Array.isArray(rec.args) ? { args: rec.args } : {}),
+        ...(Object.keys(env).length > 0 ? { env } : {}),
+      }
+    }
+  }
+  return Object.keys(out).length > 0 ? out : null
 }
 
 function translatePromptToClaudeContent(params: Record<string, unknown>): Record<string, unknown>[] {
@@ -126,6 +189,7 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
       const inboundControllers = new Map<string, AbortController>()
       let activeSessionId = `claude-${randomUUID()}`
       let currentModel: string | undefined
+      let currentEffort: string | undefined
       let supportedModels: AcpConfigOptionValue[] = []
       let claudeVersion: string | undefined
       let activeTurn: ActiveTurnState | null = null
@@ -134,7 +198,12 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
 
       const writeFrame = (frame: Record<string, unknown>): void => {
         if (closed) throw new Error('Claude stream-json transport is closed')
-        child.stdin.write(`${JSON.stringify(frame)}\n`)
+        const payload = `${JSON.stringify(frame)}\n`
+        const queued = typeof child.stdin.writableLength === 'number' ? child.stdin.writableLength : 0
+        if (queued + Buffer.byteLength(payload, 'utf8') > CLAUDE_MAX_QUEUED_WRITE_BYTES) {
+          throw new Error(`Claude stdin write queue exceeded ${CLAUDE_MAX_QUEUED_WRITE_BYTES} bytes`)
+        }
+        child.stdin.write(payload)
       }
 
       const emitUpdate = (sessionId: string, update: Record<string, unknown>) => {
@@ -208,6 +277,68 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
             const resumeActivity = handlers.onPauseActivity?.(sessionId)
             const resumeTurn = activeTurn?.activity?.pause()
             try {
+              if (toolName === 'AskUserQuestion' && Array.isArray(input.questions) && input.questions.length > 0) {
+                const firstQ = asRecord(input.questions[0])
+                const questionText = asString(firstQ?.question) ?? 'Question'
+                const rawOpts = Array.isArray(firstQ?.options) ? firstQ.options : []
+                const options = rawOpts
+                  .map((o) => {
+                    const oRec = asRecord(o)
+                    const label = asString(oRec?.label)
+                    if (!label) return null
+                    return {
+                      optionId: label,
+                      name: label,
+                      kind: 'allow_once',
+                      ...(asString(oRec?.description) ? { description: asString(oRec?.description) } : {}),
+                    }
+                  })
+                  .filter(Boolean)
+                const outcome = await handlers.onPermission({
+                  sessionId,
+                  params: {
+                    sessionId,
+                    toolCall: {
+                      toolCallId: `interaction_${toolUseId}`,
+                      name: toolName,
+                      title: questionText,
+                      kind: 'other',
+                      rawInput: input,
+                    },
+                    options:
+                      options.length > 0
+                        ? options
+                        : [{ optionId: 'yes', name: 'Yes', kind: 'allow_once' }],
+                  },
+                  signal: controller.signal,
+                })
+                if (outcome.outcome === 'selected') {
+                  const formattedAnswers =
+                    outcome.answers && Object.keys(outcome.answers).length > 0
+                      ? Object.fromEntries(
+                          Object.entries(outcome.answers).map(([k, v]) => [k, v.join(', ')]),
+                        )
+                      : outcome.optionId
+                        ? { [questionText]: outcome.optionId }
+                        : {}
+                  replySuccess({
+                    behavior: 'allow',
+                    updatedInput: {
+                      ...input,
+                      answers: formattedAnswers,
+                    },
+                    toolUseID: toolUseId,
+                  })
+                } else {
+                  replySuccess({
+                    behavior: 'deny',
+                    message: 'Question dismissed by user',
+                    toolUseID: toolUseId,
+                  })
+                }
+                return
+              }
+
               const outcome = await handlers.onPermission({
                 sessionId,
                 params: {
@@ -304,21 +435,61 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
 
         activeTurn?.activity?.touch()
 
-        if (type === 'system' && frame.subtype === 'init') {
-          const model = asString(frame.model)
-          if (model) currentModel = model
-          const ver = asString(frame.claude_code_version)
-          if (ver) claudeVersion = ver
-          if (Array.isArray(frame.slash_commands) && frame.slash_commands.length > 0) {
-            const availableCommands = frame.slash_commands
-              .filter((cmd): cmd is string => typeof cmd === 'string' && cmd.trim().length > 0)
-              .map((name) => ({ name }))
-            if (availableCommands.length > 0) {
-              emitUpdate(sessionId, {
-                sessionUpdate: 'available_commands_update',
-                availableCommands,
-              })
+        if (type === 'system') {
+          if (frame.subtype === 'init') {
+            const model = asString(frame.model)
+            if (model) currentModel = model
+            const ver = asString(frame.claude_code_version)
+            if (ver) claudeVersion = ver
+            if (Array.isArray(frame.slash_commands) && frame.slash_commands.length > 0) {
+              const availableCommands = frame.slash_commands
+                .filter((cmd): cmd is string => typeof cmd === 'string' && cmd.trim().length > 0)
+                .map((name) => ({ name }))
+              if (availableCommands.length > 0) {
+                emitUpdate(sessionId, {
+                  sessionUpdate: 'available_commands_update',
+                  availableCommands,
+                })
+              }
             }
+            return
+          }
+          if (
+            frame.subtype === 'task_started' ||
+            frame.subtype === 'task_progress' ||
+            frame.subtype === 'task_notification'
+          ) {
+            const agentId = asString(frame.task_id) ?? asString(frame.tool_use_id) ?? 'subagent'
+            const label = asString(frame.description) ?? asString(frame.task_type)
+            const summary = asString(frame.summary)
+            const rawStatus = asString(frame.status)
+            const state =
+              frame.subtype === 'task_started' || frame.subtype === 'task_progress'
+                ? 'running'
+                : rawStatus === 'failed'
+                  ? 'failed'
+                  : rawStatus === 'stopped'
+                    ? 'cancelled'
+                    : 'completed'
+            emitUpdate(sessionId, {
+              sessionUpdate: 'subagent_update',
+              agentId,
+              state,
+              ...(label ? { label } : {}),
+              ...(summary ? { summary } : {}),
+            })
+            return
+          }
+          if (frame.subtype === 'compact_boundary' || frame.status === 'compacting') {
+            emitUpdate(sessionId, {
+              sessionUpdate: 'provider_notice',
+              kind: 'info',
+              message:
+                frame.subtype === 'compact_boundary'
+                  ? 'Context compaction completed.'
+                  : 'Compacting conversation context...',
+            })
+            return
           }
           return
         }
@@ -431,6 +602,34 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
         }
 
         if (type === 'result') {
+          const usage = asRecord(frame.usage)
+          const inputTokens = typeof usage?.input_tokens === 'number' ? usage.input_tokens : undefined
+          const outputTokens = typeof usage?.output_tokens === 'number' ? usage.output_tokens : undefined
+          const cacheRead = typeof usage?.cache_read_input_tokens === 'number' ? usage.cache_read_input_tokens : 0
+          const cacheCreate = typeof usage?.cache_creation_input_tokens === 'number' ? usage.cache_creation_input_tokens : 0
+          const costUsd = typeof frame.total_cost_usd === 'number' ? frame.total_cost_usd : undefined
+          const modelUsage = asRecord(frame.modelUsage)
+          let maxTokens: number | undefined
+          if (modelUsage) {
+            for (const val of Object.values(modelUsage)) {
+              const cw = asRecord(val)?.contextWindow
+              if (typeof cw === 'number' && cw > 0) {
+                maxTokens = cw
+                break
+              }
+            }
+          }
+          if (inputTokens !== undefined || outputTokens !== undefined || costUsd !== undefined) {
+            const usedTokens = (inputTokens ?? 0) + (outputTokens ?? 0) + cacheRead + cacheCreate
+            emitUpdate(sessionId, {
+              sessionUpdate: 'context_usage',
+              usedTokens,
+              ...(maxTokens !== undefined ? { maxTokens } : {}),
+              ...(inputTokens !== undefined ? { inputTokens } : {}),
+              ...(outputTokens !== undefined ? { outputTokens } : {}),
+              ...(costUsd !== undefined ? { costUsd } : {}),
+            })
+          }
           if (activeTurn) {
             const finished = activeTurn
             activeTurn = null
@@ -631,7 +830,7 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
                   embeddedContext: true,
                 },
                 mcpCapabilities: {
-                  http: false,
+                  http: true,
                 },
               },
             }
@@ -643,9 +842,16 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
             if (requestedId) {
               activeSessionId = requestedId
             }
+            const mcpMap = translateMcpServersToClaudeMap(rec.mcpServers)
+            if (mcpMap) {
+              await sendControlRequest(
+                { subtype: 'mcp_set_servers', servers: mcpMap },
+                Math.min(options?.timeoutMs ?? 15_000, 15_000),
+              ).catch(() => undefined)
+            }
             return {
               sessionId: activeSessionId,
-              configOptions: buildClaudeConfigOptions(supportedModels, currentModel),
+              configOptions: buildClaudeConfigOptions(supportedModels, currentModel, currentEffort),
             } as T
           }
 
@@ -658,11 +864,78 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
                 options?.timeoutMs ?? ACP_SDK_REQUEST_TIMEOUT_MS,
               )
               currentModel = value
-              const configOptions = buildClaudeConfigOptions(supportedModels, currentModel)
+              const configOptions = buildClaudeConfigOptions(supportedModels, currentModel, currentEffort)
               emitUpdate(activeSessionId, { sessionUpdate: 'config_option_update', configOptions })
               return { configOptions } as T
             }
-            return { configOptions: buildClaudeConfigOptions(supportedModels, currentModel) } as T
+            if (configId === 'effort' && value) {
+              const mapped =
+                CLAUDE_EFFORT_THINKING_TOKENS[value] ??
+                (Number.isFinite(Number(value)) ? Math.max(0, Math.floor(Number(value))) : undefined)
+              if (mapped !== undefined) {
+                await sendControlRequest(
+                  { subtype: 'set_max_thinking_tokens', max_thinking_tokens: mapped },
+                  options?.timeoutMs ?? ACP_SDK_REQUEST_TIMEOUT_MS,
+                )
+                currentEffort = value
+                const configOptions = buildClaudeConfigOptions(supportedModels, currentModel, currentEffort)
+                emitUpdate(activeSessionId, { sessionUpdate: 'config_option_update', configOptions })
+                return { configOptions } as T
+              }
+            }
+            return { configOptions: buildClaudeConfigOptions(supportedModels, currentModel, currentEffort) } as T
+          }
+
+          if (method === 'session/steer') {
+            const sessionId = asString(rec.sessionId) ?? activeSessionId
+            const content = translatePromptToClaudeContent(rec)
+            writeFrame({
+              type: 'user',
+              message: { role: 'user', content },
+              session_id: sessionId,
+            })
+            return { injected: true } as T
+          }
+
+          if (method === 'session/fork') {
+            const sessionId = asString(rec.sessionId) ?? activeSessionId
+            const forked = await sendControlRequest(
+              {
+                subtype: 'fork_session',
+                session_id: sessionId,
+                ...(asString(rec.upToMessageId) ? { up_to_message_id: asString(rec.upToMessageId) } : {}),
+              },
+              options?.timeoutMs ?? ACP_SDK_REQUEST_TIMEOUT_MS,
+            )
+            const forkedId = asString(forked.session_id) ?? asString(forked.sessionId)
+            if (!forkedId) throw new Error('Claude fork_session returned no session_id')
+            activeSessionId = forkedId
+            return {
+              sessionId: forkedId,
+              configOptions: buildClaudeConfigOptions(supportedModels, currentModel, currentEffort),
+            } as T
+          }
+
+          if (method === 'session/rewind') {
+            const userMessageId = asString(rec.userMessageId) ?? asString(rec.checkpointId)
+            return (await sendControlRequest(
+              {
+                subtype: 'rewind_files',
+                ...(userMessageId ? { user_message_id: userMessageId } : {}),
+                ...(typeof rec.dryRun === 'boolean' ? { dry_run: rec.dryRun } : {}),
+              },
+              options?.timeoutMs ?? ACP_SDK_REQUEST_TIMEOUT_MS,
+            )) as T
+          }
+
+          if (method === 'session/compact') {
+            const sessionId = asString(rec.sessionId) ?? activeSessionId
+            const instructions = asString(rec.instructions)
+            const commandText = instructions ? `/compact ${instructions}` : '/compact'
+            return (await runPromptTurn({
+              sessionId,
+              prompt: [{ type: 'text', text: commandText }],
+            })) as T
           }
 
           if (method === 'session/prompt') {

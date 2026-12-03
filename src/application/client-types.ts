@@ -40,6 +40,31 @@ export interface AcpPromptOptions {
   blocks?: AcpPromptContentBlock[]
 }
 
+export interface AcpSteerOptions {
+  images?: Array<{ mimeType: string; data: string }>
+  blocks?: AcpPromptContentBlock[]
+}
+
+export interface AcpForkSessionOptions {
+  cwd?: string
+  /** Optional message/checkpoint id to fork from (supported by checkpoint-fork providers). */
+  upToMessageId?: string
+}
+
+export interface AcpRewindSessionOptions {
+  /** Number of turns to roll back (e.g. Codex `thread/rollback`). Default 1. */
+  numTurns?: number
+  /** Target user message / checkpoint id (e.g. Claude `rewind_files`). */
+  userMessageId?: string
+  checkpointId?: string
+  dryRun?: boolean
+}
+
+export interface AcpCompactSessionOptions {
+  /** Optional focus instructions when provider supports `compactionInstructions`. */
+  instructions?: string
+}
+
 export interface AcpCreateSessionOptions {
   resumeSessionId?: string | null
   restorePolicy?: AcpSessionRestorePolicy

@@ -12,6 +12,7 @@ import type {
   RuntimeInstallerPort,
   RuntimeRegistryPort,
 } from '../../../ports'
+import { resolveRegistryDialectBundle } from '../runtimes/_shared/dialects/catalog'
 
 export interface LocalExecutableLookupOptions {
   platform?: NodeJS.Platform
@@ -123,6 +124,12 @@ export function createPluginFromRegistryAgent(
   const targetKey = resolveAcpRegistryTargetKey(platform, arch, { musl: options?.musl })
   const selected = selectRegistryDistribution(agent, targetKey)
   if (!selected) return null
+  const bundle = resolveRegistryDialectBundle(agent.id)
+  const bundleExtras = {
+    ...(bundle?.capabilities ? { capabilities: bundle.capabilities } : {}),
+    ...(bundle?.dialect ? { dialect: bundle.dialect } : {}),
+    ...(bundle?.classifyError ? { errors: { classifyError: bundle.classifyError } } : {}),
+  }
 
   if (selected.kind === 'binary') {
     const candidates = localCommandCandidates(selected.target.cmd, platform)
@@ -132,6 +139,7 @@ export function createPluginFromRegistryAgent(
 
     return {
       id: agent.id,
+      ...bundleExtras,
       manifest: {
         id: agent.id,
         name: agent.name,
@@ -172,6 +180,7 @@ export function createPluginFromRegistryAgent(
     const targetEnv = selected.target.env
     return {
       id: agent.id,
+      ...bundleExtras,
       manifest: {
         id: agent.id,
         name: agent.name,
@@ -200,6 +209,7 @@ export function createPluginFromRegistryAgent(
   const targetEnv = selected.target.env
   return {
     id: agent.id,
+    ...bundleExtras,
     manifest: {
       id: agent.id,
       name: agent.name,

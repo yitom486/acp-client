@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-03
+
+### Added
+- **Native runtimes.** Connect to Codex App Server, Claude Code stream JSON, and Pi JSONL RPC without an ACP bridge. The optional `claude-sdk` runtime loads the official Claude Agent SDK when selected.
+- **Native session controls.** Added steering, forking, rewind, and compaction to the SDK and Sidecar. Codex supports paginated history and turn boundaries. Claude SDK supports message-based forks and file checkpoints.
+- **ACP Registry and dialects.** Added runtime discovery, managed installation, and compatibility probes. Provider-specific request and notification handling covers interactive questions, MCP forms, and child session updates.
+- **Agent messaging.** The optional `@yitom/acp-client/messaging` entry point adds per-session queues, request receipts, and wait results for a single Node process.
+
+### Changed
+- Exposed native notifications and server requests to SDK and Sidecar hosts. Added normalized usage and cached-token fields across ACP and native transports.
+- Hardened stdio handling against non-protocol output and oversized frames.
+
+### Fixed
+- Reapply Claude SDK MCP configuration when restoring a session and pass it to forks.
+- Validate Codex rewind boundaries and keep omitted Sidecar parameters compatible with existing ACP callers.
+
 ## [0.3.3] - 2026-12-02
 
 ### Changed

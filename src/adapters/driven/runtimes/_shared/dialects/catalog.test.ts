@@ -1,3 +1,6 @@
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { describe, expect, it } from 'vitest'
 import { createPluginFromRegistryAgent } from '../../../registry/registry-plugin-factory'
 import {
@@ -140,10 +143,11 @@ describe('Registry ACP dialect catalog', () => {
     })
 
     // Kiro file:// URI diff normalization
+    const kiroDiffPath = join(tmpdir(), 'demo.ts')
     const kiroNorm = kiroDialect.normalizeToolCallUpdate?.({
-      content: [{ type: 'diff', path: 'file:///tmp/demo.ts' }],
+      content: [{ type: 'diff', path: pathToFileURL(kiroDiffPath).href }],
     })
-    expect((kiroNorm?.content as Array<{ path: string }>)[0]?.path).toBe('/tmp/demo.ts')
+    expect((kiroNorm?.content as Array<{ path: string }>)[0]?.path).toBe(kiroDiffPath)
 
     // OMP echo stripping + exitCode inference
     expect(

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.1] - 2026-12-03
+
+### Fixed
+- Use platform-specific fixtures for Kiro file URI normalization and Claude CLI flag discovery so both checks run on Windows. This npm release includes the changes listed under `0.4.0`, whose Windows CI failure prevented publication.
+
 ## [0.4.0] - 2026-12-03
 
 ### Added

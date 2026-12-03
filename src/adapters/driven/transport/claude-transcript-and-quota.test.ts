@@ -1,6 +1,6 @@
-import { chmodSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { delimiter, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import {
   clearClaudeCliFlagCache,
@@ -105,17 +105,16 @@ describe('Codex live RPC quota reuse & Claude disk transcripts / CLI flag probe'
 
   it('probes claude --help flags by binary fingerprint and appends --resume/--fork-session in createClaudeNativePlugin', () => {
     const dir = mkdtempSync(join(tmpdir(), 'acp-claude-flags-'))
-    const oldClaude = join(dir, 'claude-old')
-    writeFileSync(
-      oldClaude,
-      `#!${process.execPath}\nconsole.log('Usage: claude --output-format --input-format --verbose');\n`,
-      'utf8',
-    )
-    chmodSync(oldClaude, 0o755)
+    const isWindows = process.platform === 'win32'
+    const oldClaude = isWindows ? 'claude-old.cmd' : 'claude-old'
+    const help = 'Usage: claude --output-format --input-format --verbose'
+    const script = isWindows ? `@echo off\r\necho ${help}\r\n` : `#!/bin/sh\nprintf '%s\\n' '${help}'\n`
+    const path = [dir, process.env.PATH ?? process.env.Path].filter(Boolean).join(delimiter)
     clearClaudeCliFlagCache()
 
     try {
-      const flags = probeClaudeCliFlags(oldClaude, { platform: 'linux', env: process.env })
+      writeFileSync(join(dir, oldClaude), script, { mode: 0o755 })
+      const flags = probeClaudeCliFlags(oldClaude, { env: { ...process.env, PATH: path } })
       expect(flags).toEqual(['--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose'])
       expect(flags).not.toContain('--include-partial-messages')
       expect(flags).not.toContain('--permission-prompt-tool')

@@ -45,7 +45,7 @@ interface ActiveTurnState {
   clearTimers: () => void
 }
 
-function parseClaudeModels(raw: unknown): AcpConfigOptionValue[] {
+export function parseClaudeModels(raw: unknown): AcpConfigOptionValue[] {
   if (!Array.isArray(raw)) return []
   const out: AcpConfigOptionValue[] = []
   for (const item of raw) {
@@ -66,7 +66,7 @@ function parseClaudeModels(raw: unknown): AcpConfigOptionValue[] {
 
 const CLAUDE_MAX_QUEUED_WRITE_BYTES = 16 * 1024 * 1024
 
-const CLAUDE_EFFORT_THINKING_TOKENS: Readonly<Record<string, number>> = {
+export const CLAUDE_EFFORT_THINKING_TOKENS: Readonly<Record<string, number>> = {
   off: 0,
   low: 4_000,
   medium: 10_000,
@@ -74,7 +74,7 @@ const CLAUDE_EFFORT_THINKING_TOKENS: Readonly<Record<string, number>> = {
   max: 64_000,
 }
 
-function buildClaudeConfigOptions(
+export function buildClaudeConfigOptions(
   models: readonly AcpConfigOptionValue[],
   currentModel?: string,
   currentEffort?: string,
@@ -101,7 +101,7 @@ function buildClaudeConfigOptions(
   return out
 }
 
-function translateMcpServersToClaudeMap(rawServers: unknown): Record<string, Record<string, unknown>> | null {
+export function translateMcpServersToClaudeMap(rawServers: unknown): Record<string, Record<string, unknown>> | null {
   if (!Array.isArray(rawServers) || rawServers.length === 0) return null
   const out: Record<string, Record<string, unknown>> = {}
   for (const entry of rawServers) {
@@ -144,7 +144,7 @@ function translateMcpServersToClaudeMap(rawServers: unknown): Record<string, Rec
   return Object.keys(out).length > 0 ? out : null
 }
 
-function translatePromptToClaudeContent(params: Record<string, unknown>): Record<string, unknown>[] {
+export function translatePromptToClaudeContent(params: Record<string, unknown>): Record<string, unknown>[] {
   const prompt = params.prompt
   if (!Array.isArray(prompt)) return []
   const content: Record<string, unknown>[] = []
@@ -169,7 +169,7 @@ function translatePromptToClaudeContent(params: Record<string, unknown>): Record
   return content
 }
 
-function mapClaudeResultStopReason(frame: Record<string, unknown>): string {
+export function mapClaudeResultStopReason(frame: Record<string, unknown>): string {
   const subtype = asString(frame.subtype)
   if (subtype === 'success') return 'end_turn'
   if (subtype === 'error_max_turns') return 'max_turn_requests'

@@ -12,11 +12,14 @@ const readline = require('node:readline');
 const send = (obj) => process.stdout.write(JSON.stringify(obj) + '\\n');
 let waitingAnswer = null;
 const recorded = { steered: null, rolledBack: null, compacted: false, archived: null, mcpConfig: null };
+let legacyHistory = false;
 
 readline.createInterface({ input: process.stdin }).on('line', (line) => {
   let msg;
   try { msg = JSON.parse(line); } catch { return; }
-  if (msg.id && !msg.method && waitingAnswer) {
+  if (msg.id === 901 && !msg.method) { recorded.dynamic = msg.result; return; }
+  if (msg.id === 902 && !msg.method) { recorded.elicitation = msg.result; return; }
+  if (msg.id === 900 && !msg.method && waitingAnswer) {
     const r = waitingAnswer;
     waitingAnswer = null;
     r(msg.result);
@@ -37,12 +40,20 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
   }
   if (method === 'thread/start') {
     recorded.mcpConfig = params.config || null;
+    recorded.dynamicTools = params.dynamicTools;
     send({ id, result: { thread: { id: 'thr-adv-1' }, model: 'gpt-5.4', reasoningEffort: 'high' } });
     return;
   }
   if (method === 'turn/start') {
     send({ id, result: { turn: { id: 'turn-1' } } });
     send({ method: 'turn/started', params: { threadId: params.threadId, turn: { id: 'turn-1' } } });
+    send({ method: 'thread/goal/updated', params: { threadId: params.threadId, goal: { objective: 'Verify output' } } });
+    send({ method: 'account/updated', params: { authMode: 'chatgpt' } });
+    send({ id: 901, method: 'item/tool/call', params: { threadId: params.threadId, tool: 'lookup', arguments: { key: 'example' } } });
+    send({ id: 902, method: 'mcpServer/elicitation/request', params: {
+      threadId: params.threadId, mode: 'form', serverName: 'montree', message: 'Confirm',
+      requestedSchema: { type: 'object', properties: { confirm: { type: 'boolean' } } },
+    } });
     send({ method: 'error', params: { threadId: params.threadId, willRetry: true, message: 'Retrying transient 503' } });
     send({ method: 'item/started', params: { threadId: params.threadId, item: { id: 'sub-1', type: 'collabAgentToolCall', agentNickname: 'Researcher' } } });
     send({ method: 'item/commandExecution/outputDelta', params: { threadId: params.threadId, itemId: 'cmd-1', delta: 'chunk-1\\n' } });
@@ -72,7 +83,23 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     return;
   }
   if (method === 'thread/fork') {
+    recorded.fork = params;
     send({ id, result: { thread: { id: 'thr-adv-forked' }, model: 'gpt-5.4' } });
+    return;
+  }
+  if (method === 'thread/turns/list' && !legacyHistory) {
+    send({ id, result: { data: params.cursor ? [{ id: 'turn-0' }] : [{ id: 'turn-1' }],
+      nextCursor: params.cursor ? null : 'next' } });
+    return;
+  }
+  if (method === 'thread/revert') {
+    recorded.revert = params;
+    send({ id, result: { thread: { id: params.threadId } } });
+    return;
+  }
+  if (method === 'debug/legacy-history') {
+    legacyHistory = true;
+    send({ id, result: {} });
     return;
   }
   if (method === 'thread/rollback') {
@@ -98,6 +125,7 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
     send({ id, result: {} });
     return;
   }
+  if (id !== undefined) send({ id, error: { code: -32601, message: 'Method not found' } });
 });
 `
 
@@ -202,6 +230,8 @@ describe('Codex & Claude native advanced capabilities & first-class session cont
 
     const events: AcpSessionEvent[] = []
     const permissionRequests: Array<{ kind?: string; nonAutoApprovable?: boolean; title?: string }> = []
+    const notifications: string[] = []
+    let steer: (() => Promise<unknown>) | undefined
 
     const client = new AcpClient({
       workspaceRoot: dir,
@@ -211,12 +241,18 @@ describe('Codex & Claude native advanced capabilities & first-class session cont
       },
       callbacks: {
         onSessionEvent: (e) => events.push(e),
+        onNativeNotification: ({ method }) => notifications.push(method),
+        onNativeRequest: async ({ method }) => method === 'item/tool/call'
+          ? { success: true, contentItems: [{ type: 'inputText', text: 'lookup result' }] }
+          : undefined,
+        onElicitationRequest: async () => ({ action: 'accept', content: { confirm: true } }),
         onPermissionRequest: async (req) => {
           permissionRequests.push({
             kind: req.kind,
             nonAutoApprovable: req.nonAutoApprovable,
             title: req.toolCall?.title,
           })
+          await steer?.()
           return { outcome: 'selected', optionId: 'Fast' }
         },
       },
@@ -225,11 +261,13 @@ describe('Codex & Claude native advanced capabilities & first-class session cont
     try {
       expect((await client.connect()).ok).toBe(true)
       const opened = await client.createSession({
-        mcpServers: [{ name: 'montree', url: 'http://127.0.0.1:9999/mcp' }],
+        mcpServers: [{ name: 'montree', url: 'http://127.0.0.1:9999/mcp', headers: [{ name: 'X-Test', value: 'fixture' }] }],
+        nativeOptions: { dynamicTools: [{ name: 'lookup', description: 'Fixture lookup', inputSchema: { type: 'object' } }] },
       })
       expect(opened.ok).toBe(true)
       if (!opened.ok) return
       const session = opened.value
+      steer = async () => expect((await session.steer('Focus on tests')).ok).toBe(true)
 
       const promptRes = await session.prompt('Run analysis')
       expect(promptRes.ok).toBe(true)
@@ -250,11 +288,15 @@ describe('Codex & Claude native advanced capabilities & first-class session cont
         expect.objectContaining({ type: 'message_delta', role: 'agent', text: 'Picked Fast' }),
       )
 
-      expect((await session.steer('Focus on tests')).ok).toBe(true)
-      const forked = await session.fork()
+      expect(notifications).toContain('account/updated')
+      expect(events).toContainEqual(expect.objectContaining({ type: 'thread_goal', goal: { objective: 'Verify output' } }))
+      const forked = await session.fork({ lastTurnId: 'turn-1' })
       expect(forked.ok).toBe(true)
       if (forked.ok) expect(forked.value.sessionId).toBe('thr-adv-forked')
       expect((await session.rewind({ numTurns: 2 })).ok).toBe(true)
+      expect((await session.rewind({ beforeTurnId: 'do-not-revert', dryRun: true })).ok).toBe(true)
+      expect((await client.requestAgent('debug/legacy-history')).ok).toBe(true)
+      expect((await session.rewind({ numTurns: 1 })).ok).toBe(true)
       expect((await session.compact()).ok).toBe(true)
       expect((await session.delete()).ok).toBe(true)
 
@@ -262,10 +304,16 @@ describe('Codex & Claude native advanced capabilities & first-class session cont
       expect(debug.ok).toBe(true)
       if (debug.ok) {
         expect(debug.value).toMatchObject({
-          rolledBack: 2,
+          rolledBack: 1,
+          revert: { threadId: 'thr-adv-1', beforeTurnId: 'turn-0' },
+          fork: { threadId: 'thr-adv-1', lastTurnId: 'turn-1' },
+          steered: { expectedTurnId: 'turn-1' },
+          dynamic: { success: true, contentItems: [{ type: 'inputText', text: 'lookup result' }] },
+          dynamicTools: [{ name: 'lookup' }],
+          elicitation: { action: 'accept', content: { confirm: true }, _meta: null },
           compacted: true,
           archived: 'thr-adv-1',
-          mcpConfig: { mcp_servers: { montree: { url: 'http://127.0.0.1:9999/mcp' } } },
+          mcpConfig: { mcp_servers: { montree: { url: 'http://127.0.0.1:9999/mcp', http_headers: { 'X-Test': 'fixture' } } } },
         })
       }
     } finally {

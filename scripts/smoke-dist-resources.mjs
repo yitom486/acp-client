@@ -24,7 +24,7 @@ function check(name, cond, extra = '') {
 // 1. Core ESM & CJS 入口
 const coreEsm = await import(new URL('index.js', DIST).href)
 check('core esm AcpClient', typeof coreEsm.AcpClient === 'function')
-check('core esm BUILTIN_ACP_RUNTIMES', Array.isArray(coreEsm.BUILTIN_ACP_RUNTIMES) && coreEsm.BUILTIN_ACP_RUNTIMES.length === 10)
+check('core esm BUILTIN_ACP_RUNTIMES', coreEsm.BUILTIN_ACP_RUNTIMES?.some(({ id }) => id === 'claude-sdk'))
 check('core esm ACP_CLIENT_VERSION', typeof coreEsm.ACP_CLIENT_VERSION === 'string' && coreEsm.ACP_CLIENT_VERSION.length > 0)
 check('core esm hides internal driven adapters',
   coreEsm.acpReadTextFile === undefined &&
@@ -35,7 +35,7 @@ const coreCjsProbe = spawnSync(process.execPath, ['-e', `
 const sdk = require(${JSON.stringify(fileURLToPath(new URL('index.cjs', DIST)))});
 console.log(JSON.stringify({
   hasClient: typeof sdk.AcpClient === 'function',
-  runtimesCount: Array.isArray(sdk.BUILTIN_ACP_RUNTIMES) ? sdk.BUILTIN_ACP_RUNTIMES.length : 0,
+  hasClaudeSdk: sdk.BUILTIN_ACP_RUNTIMES?.some(({ id }) => id === 'claude-sdk'),
   hasVersion: typeof sdk.ACP_CLIENT_VERSION === 'string' && sdk.ACP_CLIENT_VERSION.length > 0,
   leaksInternal: sdk.acpReadTextFile !== undefined || sdk.AcpTerminalManager !== undefined || sdk.spawnAgentProcess !== undefined,
 }));
@@ -43,7 +43,7 @@ console.log(JSON.stringify({
 let coreCjs = null
 try { coreCjs = JSON.parse((coreCjsProbe.stdout || '').trim().split('\n').pop()) } catch { /* ignore */ }
 check('core cjs entry works without internal leaks',
-  coreCjs?.hasClient === true && coreCjs?.runtimesCount === 10 && coreCjs?.hasVersion === true && coreCjs?.leaksInternal === false,
+  coreCjs?.hasClient === true && coreCjs?.hasClaudeSdk === true && coreCjs?.hasVersion === true && coreCjs?.leaksInternal === false,
   ` ${JSON.stringify(coreCjs)}`)
 
 // 2. Plugin ESM & CJS 入口

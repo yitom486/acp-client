@@ -60,6 +60,7 @@ export class ClientSessions {
   private readonly mcpRecovery: AcpMcpSessionRecovery
   private readonly inflightTrackers = new Map<string, SdkRequestActivityController>()
   private readonly sessionLedger = new Map<string, ResourceSession>()
+  private readonly nativeSessionOptions = new Map<string, Record<string, unknown>>()
   private readonly trustedMcpBySession = new Map<
     string,
     {
@@ -83,7 +84,9 @@ export class ClientSessions {
       request: (method, params, signal) => {
         const endpoint = this.connection.endpoint
         if (!endpoint) throw new AcpMcpRecoveryCancelledError('ACP connection closed')
-        return endpoint.request(method, params, { cancellationSignal: signal })
+        const sessionId = (params as { sessionId?: string } | undefined)?.sessionId
+        const nativeOptions = sessionId ? this.nativeSessionOptions.get(sessionId) : undefined
+        return endpoint.request(method, nativeOptions ? { ...(params as Record<string, unknown>), nativeOptions } : params, { cancellationSignal: signal })
       },
       requestTimeoutMs: this.config.requestTimeoutMs,
       getCapabilities: () => ({
@@ -129,14 +132,18 @@ export class ClientSessions {
     return this.inflightTrackers.size > 0
   }
 
+  get singleActiveSessionId(): string | undefined {
+    return this.inflightTrackers.size === 1 ? this.inflightTrackers.keys().next().value : undefined
+  }
+
   resetRecovery(): void {
     this.mcpRecovery.reset()
   }
 
   onPermission(payload: Parameters<AgentTransportHandlers['onPermission']>[0]) {
-    let normalized: ReturnType<NonNullable<NonNullable<ClientConfiguration['plugin']['dialect']>['transformPermissionRequest']>>
+    let normalized = payload.normalized
     const transform = this.config.plugin.dialect?.transformPermissionRequest
-    if (transform) {
+    if (!normalized && transform) {
       try {
         normalized = transform({
           sessionId: payload.sessionId,
@@ -197,7 +204,9 @@ export class ClientSessions {
       this.globalSuppressionCount > 0 ||
       (sessionId !== undefined && (this.suppressedSessions.get(sessionId) ?? 0) > 0)
     if (suppressed) return
-    const isReplay = sessionId !== undefined && (this.replayingSessions.get(sessionId) ?? 0) > 0
+    const isReplay = sessionId !== undefined &&
+      ((this.replayingSessions.get(sessionId) ?? 0) > 0 ||
+        (params._meta as { isReplay?: unknown } | undefined)?.isReplay === true)
     this.events.onUpdate(params, isReplay ? { isReplay: true } : undefined)
   }
 
@@ -284,6 +293,13 @@ export class ClientSessions {
       return err(clientError('open_session', 'INVALID_ARGUMENT', 'trustedMcpTools must be an array'))
     }
     const restoringId = resumeSessionId?.trim()
+    const nativeOptions = options?.nativeOptions
+    if (nativeOptions !== undefined && (!nativeOptions || typeof nativeOptions !== 'object' || Array.isArray(nativeOptions))) {
+      return err(clientError('open_session', 'INVALID_ARGUMENT', 'nativeOptions must be an object'))
+    }
+    if (nativeOptions && !this.config.plugin.transport?.acceptsNativeOptions) {
+      return err(clientError('open_session', 'ACP_UNSUPPORTED', 'Runtime does not accept nativeOptions'))
+    }
     if (this.mcpRecovery.isRecovering || (restoringId &&
       (this.endingSessions.has(restoringId) || this.restoringSessions.has(restoringId) || this.inflightTrackers.has(restoringId)))) {
       return err(clientError('open_session', 'INVALID_STATE', 'Wait for session operations before opening a session'))
@@ -302,7 +318,8 @@ export class ClientSessions {
       const openResult = await restoreOrCreateAcpSession({
         request: (method, params) => {
           if (generation !== this.connection.generation) throw new Error('Connection changed while opening session')
-          return endpoint.request(method, params, { timeoutMs: this.config.requestTimeoutMs })
+          const requestParams = nativeOptions ? { ...(params as Record<string, unknown>), nativeOptions } : params
+          return endpoint.request(method, requestParams, { timeoutMs: this.config.requestTimeoutMs })
         },
         cwd: this.config.workspaceRoot,
         resumeSessionId: resumeSessionId ?? null,
@@ -326,6 +343,7 @@ export class ClientSessions {
       if (generation !== this.connection.generation || !this.connection.isConnected) {
         return err(clientError('open_session', 'CANCELLED', 'Connection changed while opening session'))
       }
+      if (nativeOptions) this.nativeSessionOptions.set(openResult.sessionId, nativeOptions)
       if (options?.mcpHealth && mcpServers.length) {
         this.mcpRecovery.register({
           sessionId: openResult.sessionId,
@@ -443,6 +461,7 @@ export class ClientSessions {
       if (!result.ok) return result
       if (generation !== this.connection.generation) return err(clientError(stage, 'CANCELLED', 'Connection changed during request'))
       this.sessionLedger.delete(sessionId)
+      this.nativeSessionOptions.delete(sessionId)
       this.trustedMcpBySession.delete(sessionId)
       this.endedSessions.add(sessionId)
       this.resources.forgetSession(sessionId)
@@ -638,6 +657,8 @@ export class ClientSessions {
       sessionId,
       ...(options?.cwd ? { cwd: options.cwd } : {}),
       ...(options?.upToMessageId ? { upToMessageId: options.upToMessageId } : {}),
+      ...(options?.lastTurnId ? { lastTurnId: options.lastTurnId } : {}),
+      ...(options?.beforeTurnId ? { beforeTurnId: options.beforeTurnId } : {}),
     })
     if (!res.ok) return res
     const forkedId = typeof res.value?.sessionId === 'string' ? res.value.sessionId : ''
@@ -649,6 +670,8 @@ export class ClientSessions {
       ? { ...prevLedger, restoreMethod: 'new', generation: this.connection.generation }
       : { restoreMethod: 'new', generation: this.connection.generation, skillsExposed: 'none', nativeRules: false }
     this.sessionLedger.set(forkedId, resourceSession)
+    const nativeOptions = this.nativeSessionOptions.get(sessionId)
+    if (nativeOptions) this.nativeSessionOptions.set(forkedId, nativeOptions)
     const prevTrusted = this.trustedMcpBySession.get(sessionId)
     this.trustedMcpBySession.set(forkedId, {
       rules: prevTrusted ? [...prevTrusted.rules] : [],
@@ -690,6 +713,7 @@ export class ClientSessions {
       ...(options?.numTurns !== undefined ? { numTurns: options.numTurns } : {}),
       ...(options?.userMessageId ? { userMessageId: options.userMessageId } : {}),
       ...(options?.checkpointId ? { checkpointId: options.checkpointId } : {}),
+      ...(options?.beforeTurnId ? { beforeTurnId: options.beforeTurnId } : {}),
       ...(options?.dryRun !== undefined ? { dryRun: options.dryRun } : {}),
     })
   }
@@ -756,6 +780,7 @@ export class ClientSessions {
 
   clear(): void {
     this.sessionLedger.clear()
+    this.nativeSessionOptions.clear()
     this.trustedMcpBySession.clear()
     this.resources.clearSessionGuides()
     this.commandsCache.clear()

@@ -1,3 +1,4 @@
+import { RequestError } from '@agentclientprotocol/sdk'
 import type { AcpNormalizedPermissionRequest } from '../../../../domain/session/permission'
 import type { AcpSessionEvent } from '../../../../domain/session/session-events'
 import type {
@@ -6,6 +7,7 @@ import type {
   RuntimeDialectRequestContext,
   RuntimeDialectSessionUpdateResult,
 } from '../../../../ports'
+import { answersForQuestion, questionPermissionParams, readDialectQuestions } from '../_shared/dialect-questions'
 
 /** Cursor re-emits refused questions as permission prompts whose options include this skip option. */
 const CURSOR_QUESTION_FALLBACK_SKIP = '__ask_question_skip__'
@@ -59,6 +61,37 @@ export function transformCursorSessionUpdate(
 }
 
 export const cursorDialect: RuntimeDialectCapability = {
+  clientMetadata: { parameterizedModelPicker: true },
+  extensionRequests: {
+    'cursor/ask_question': async ({ params, askQuestion }) => {
+      const questions = readDialectQuestions(params.questions, 'cursor')
+      const outcome = await askQuestion(questionPermissionParams(params, questions))
+      if (outcome.outcome === 'cancelled') return { outcome }
+      const answers = questions.map((question, index) => {
+        const selectedOptionIds = [...new Set(answersForQuestion(outcome, question, index))]
+        if (!selectedOptionIds.length || (!question.multiSelect && selectedOptionIds.length !== 1) ||
+            selectedOptionIds.some((id) => !question.options.some((option) => option.id === id))) {
+          throw RequestError.invalidParams(undefined, 'Answer each Cursor question with an offered option')
+        }
+        return { questionId: question.id, selectedOptionIds }
+      })
+      return { outcome: { outcome: 'answered', answers } }
+    },
+    'cursor/create_plan': ({ params, emitUpdate }) => {
+      if ((params.plan != null && typeof params.plan !== 'string') ||
+          (params.overview != null && typeof params.overview !== 'string')) {
+        throw RequestError.invalidParams(undefined, 'Invalid Cursor plan')
+      }
+      const text = typeof params.plan === 'string' && params.plan.trim() ? params.plan : params.overview
+      if (!emitUpdate({ sessionUpdate: 'plan_proposed', text })) {
+        throw RequestError.invalidParams(undefined, 'Cannot associate the Cursor plan with a session')
+      }
+      return { outcome: { outcome: 'accepted' } }
+    },
+    'cursor/update_todos': () => ({}),
+    'cursor/task': () => ({}),
+    'cursor/generate_image': () => ({}),
+  },
   transformPermissionRequest: transformCursorPermissionRequest,
   transformSessionUpdate: transformCursorSessionUpdate,
 }

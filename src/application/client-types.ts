@@ -8,7 +8,7 @@ import type { AcpTrustedMcpRule } from '../domain/session/permission'
 import type { AcpSessionEventListener } from '../domain/session/session-events'
 import type { AcpMcpHealthMonitor } from '../domain/transport/connection-health'
 import type {
-  AcpRuntimePlugin, AgentTransportPort, HostPathsPort, ProcessLauncherPort,
+  AcpNativeNotification, AcpNativeRequest, AcpRuntimePlugin, AgentTransportPort, HostPathsPort, ProcessLauncherPort,
   ProxySettingsStorePort, ReadonlyRuntimeRegistryPort, ResourceProvisionerPort,
   TerminalCreateApprovalDecision, TerminalCreateApprovalRequest,
 } from '../ports'
@@ -24,6 +24,8 @@ export interface AcpClientCallbacks {
   onMcpColdRestart?: (input: AcpMcpProcessRestartInput) => Promise<void>
   onElicitationRequest?: ElicitationCallback
   onElicitationComplete?: (params: AcpElicitationCompleteNotification) => void
+  onNativeNotification?: (notification: AcpNativeNotification) => void
+  onNativeRequest?: (request: AcpNativeRequest) => Promise<unknown>
   onSessionUpdate?: (params: Record<string, unknown>) => void
   onSessionEvent?: AcpSessionEventListener
   onStatusChange?: (status: AcpConnectionStatus, detail?: string) => void
@@ -49,11 +51,17 @@ export interface AcpForkSessionOptions {
   cwd?: string
   /** Optional message/checkpoint id to fork from (supported by checkpoint-fork providers). */
   upToMessageId?: string
+  /** Codex turn ID to include at the end of the fork. */
+  lastTurnId?: string
+  /** Codex turn ID to exclude, along with every later turn. */
+  beforeTurnId?: string
 }
 
 export interface AcpRewindSessionOptions {
-  /** Number of turns to roll back (e.g. Codex `thread/rollback`). Default 1. */
+  /** Number of turns to roll back. Default 1. */
   numTurns?: number
+  /** Codex turn ID to exclude, along with every later turn. */
+  beforeTurnId?: string
   /** Target user message / checkpoint id (e.g. Claude `rewind_files`). */
   userMessageId?: string
   checkpointId?: string
@@ -66,6 +74,8 @@ export interface AcpCompactSessionOptions {
 }
 
 export interface AcpCreateSessionOptions {
+  /** Provider-specific startup options for a native transport, including Codex dynamic tools. */
+  nativeOptions?: Record<string, unknown>
   resumeSessionId?: string | null
   restorePolicy?: AcpSessionRestorePolicy
   mcpServers?: unknown[]

@@ -87,7 +87,7 @@ export function createSidecarRouter() {
           return sendClientUnavailable(id, 'agent_request')
         }
         const { method: agentMethod, params: agentParams } = params ?? {}
-        const result = await client.requestAgent(agentMethod, agentParams ?? {})
+        const result = await client.requestAgent(agentMethod, agentParams)
         if (!result.ok) return sendClientError(id, result.error)
         sendResponse(id, { result: result.value ?? null })
         break
@@ -101,6 +101,14 @@ export function createSidecarRouter() {
       case 'elicitation/respond': {
         const { requestId, response } = params ?? {}
         return connection.elicitations.respond(id, requestId, response)
+      }
+      case 'agent/respond': {
+        const { requestId, result } = params ?? {}
+        if (typeof requestId !== 'string' || !requestId) {
+          sendError(id, -32602, 'agent/respond needs a requestId')
+          return
+        }
+        return connection.nativeRequests.respond(id, requestId, result)
       }
 
       case 'client/disconnect':

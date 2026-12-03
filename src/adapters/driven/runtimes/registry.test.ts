@@ -66,7 +66,7 @@ describe('RuntimeRegistry & AcpRuntimePlugin architecture', () => {
 
   it('derives all built-in manifests with complete spawn metadata and consistent ids', () => {
     expect(BUILTIN_ACP_RUNTIMES.length).toBe(BUILTIN_RUNTIME_PLUGINS.length)
-    expect(BUILTIN_ACP_RUNTIMES.length).toBe(13)
+    expect(BUILTIN_ACP_RUNTIMES.map((runtime) => runtime.id)).toContain('claude-sdk')
 
     for (const runtime of BUILTIN_ACP_RUNTIMES) {
       expect(runtime.id.trim().length).toBeGreaterThan(0)

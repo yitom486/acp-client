@@ -12,7 +12,7 @@ import type { AcpClientEnginePorts, AcpDisconnectOptions } from './client-types'
 import { clientError, rpcFailure } from './client-error'
 
 type ConnectionSessions = Pick<ClientSessions,
-  'hasActivePrompts' | 'resetRecovery' | 'onPermission' | 'onElicitation' | 'onElicitationComplete' | 'onUpdate' |
+  'hasActivePrompts' | 'singleActiveSessionId' | 'resetRecovery' | 'onPermission' | 'onElicitation' | 'onElicitationComplete' | 'onUpdate' |
   'touchSessionActivity' | 'pauseSessionActivity' | 'beginTeardown' | 'getSessionsToClose' | 'clear'>
 
 export class ClientConnection {
@@ -174,9 +174,10 @@ export class ClientConnection {
 
       // 5. Launch or reuse warm agent process
       stage = 'spawn'
+      const transport = this.config.plugin.transport ?? this.ports.transport
       let reuseDegraded = false
       let reusedProcess: ManagedAgentProcess | null = null
-      if (profileTag || this.config.reuseWarmProcess) {
+      if (!transport.launch && (profileTag || this.config.reuseWarmProcess)) {
         const reuse = this.ports.processLauncher.tryReuse({
           runtimeId: this.config.runtimeInfo.id,
           scopeKey: this.config.processScopeKey,
@@ -196,8 +197,8 @@ export class ClientConnection {
         }
       }
 
-      const launchFresh = () =>
-        this.ports.processLauncher.launch({
+      const launchFresh = () => {
+        const launchRequest: Parameters<typeof this.ports.processLauncher.launch>[0] = {
           runtime: effectiveRuntime,
           cwd: this.config.workspaceRoot,
           scopeKey: this.config.processScopeKey,
@@ -213,18 +214,21 @@ export class ClientConnection {
               void this.disconnect('Agent process terminated unexpectedly')
             }
           },
-        })
+        }
+        return transport.launch?.(launchRequest) ?? this.ports.processLauncher.launch(launchRequest)
+      }
 
       const connectAndInitialize = async (
         processHandle: ManagedAgentProcess,
       ): Promise<Result<{ status: AcpConnectionStatus; init: AgentInitializeResponse }, AppError>> => {
         stage = 'connect'
-        const transport = this.config.plugin.transport ?? this.ports.transport
         this.connection = transport.connect({
           process: processHandle,
           runtimeId: this.config.runtimeInfo.id,
           clientInfo: this.config.clientInfo,
           handlers: {
+            dialect: this.config.plugin.dialect,
+            getActiveSessionId: () => this.sessions.singleActiveSessionId,
             getWorkspaceRoot: () => this.config.workspaceRoot,
             onPermission: (payload) => this.sessions.onPermission(payload),
             onBeforeTerminalCreate: this.config.callbacks.onBeforeTerminalCreate,
@@ -232,6 +236,12 @@ export class ClientConnection {
             onElicitationComplete: (params) => {
               if (connectGen === this.connectionGen) this.sessions.onElicitationComplete(params)
             },
+            onNativeNotification: this.config.callbacks.onNativeNotification && ((notification) => {
+              if (connectGen === this.connectionGen) this.config.callbacks.onNativeNotification?.(notification)
+            }),
+            onNativeRequest: this.config.callbacks.onNativeRequest && (async (request) => {
+              if (connectGen === this.connectionGen) return this.config.callbacks.onNativeRequest?.(request)
+            }),
             onSessionUpdate: (params) => {
               if (connectGen === this.connectionGen) this.sessions.onUpdate(params)
             },
@@ -275,6 +285,9 @@ export class ClientConnection {
                 configOptions: { boolean: {} },
               },
               ...(elicitation ? { elicitation } : {}),
+              ...(this.config.plugin.dialect?.clientMetadata
+                ? { _meta: this.config.plugin.dialect.clientMetadata }
+                : {}),
             },
           },
           { timeoutMs: this.config.requestTimeoutMs },

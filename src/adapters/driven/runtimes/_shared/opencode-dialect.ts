@@ -6,6 +6,7 @@ import type {
   RuntimeErrorClassification,
   RuntimeErrorContext,
 } from '../../../../ports'
+import { childSessionUpdate } from './child-session-update'
 
 const NON_RESET_QUOTA_FAILURES = [
   /\b(?:insufficient (?:balance|account funds)|credit limit exceeded|payment required|account invoice is overdue|billing_error)\b/i,
@@ -148,6 +149,11 @@ export function classifyOpencodeError(
 }
 
 export const opencodeDialect: RuntimeDialectCapability = {
+  clientMetadata: { 'opencode/child-session-updates': true },
+  extensionNotifications: {
+    'opencode/session/child_update': childSessionUpdate,
+    '_opencode/session/child_update': childSessionUpdate,
+  },
   compactCommand: '/compact',
   normalizeToolCallUpdate: normalizeOpencodeToolCallUpdate,
   transformSessionUpdate: transformOpencodeSessionUpdate,

@@ -1,4 +1,5 @@
 import type { AcpAgentCapabilities } from '../../../../../domain/session/session-capabilities'
+import { classifyOpencodeError, opencodeDialect } from '../opencode-dialect'
 import type {
   RuntimeDialectCapability,
   RuntimeErrorClassification,
@@ -29,6 +30,7 @@ import {
 
 export interface RegistryDialectBundle {
   readonly dialect?: RuntimeDialectCapability
+  readonly spawnEnv?: Readonly<Record<string, string>>
   readonly classifyError?: (
     error: unknown,
     context: RuntimeErrorContext,
@@ -98,6 +100,20 @@ const QWEN_CODE_BUNDLE: RegistryDialectBundle = {
   capabilities: { compaction: true },
 }
 
+const KILO_BUNDLE: RegistryDialectBundle = {
+  dialect: opencodeDialect,
+  classifyError: classifyOpencodeError,
+  capabilities: { compaction: true },
+  spawnEnv: { KILO_ENABLE_QUESTION_TOOL: 'false' },
+}
+
+const MIMO_BUNDLE: RegistryDialectBundle = {
+  dialect: opencodeDialect,
+  classifyError: classifyOpencodeError,
+  capabilities: { compaction: true },
+  spawnEnv: { MIMOCODE_ENABLE_QUESTION_TOOL: 'false' },
+}
+
 /**
  * Curated ACP dialect & error-classifier catalog keyed by official ACP Registry agent IDs
  * and common aliases. Automatically attached by `createPluginFromRegistryAgent`.
@@ -117,10 +133,14 @@ export const BUILTIN_REGISTRY_DIALECTS: Readonly<Record<string, RegistryDialectB
   grok: GROK_BUNDLE,
   'grok-cli': GROK_BUNDLE,
   hermes: HERMES_BUNDLE,
+  kilo: KILO_BUNDLE,
+  'kilo-code': KILO_BUNDLE,
   kimi: KIMI_BUNDLE,
   'kimi-cli': KIMI_BUNDLE,
   kiro: KIRO_BUNDLE,
   'kiro-cli': KIRO_BUNDLE,
+  mimo: MIMO_BUNDLE,
+  'mimo-code': MIMO_BUNDLE,
   omp: OMP_BUNDLE,
   'qwen-code': QWEN_CODE_BUNDLE,
   qwen: QWEN_CODE_BUNDLE,

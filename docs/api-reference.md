@@ -127,10 +127,10 @@ Antigravity CLI 使用运行时 `antigravity-cli`。终端登录可执行 `agy a
 在当前轮次运行中注入纠偏/追问指令（需 `client.capabilities.steering === 'inject'`，如 `codex-native` 的 `turn/steer`、`claude-native` 流式 `user` 注入、`pi-native` 的 `steer`；不支持时返回 `ACP_UNSUPPORTED`）。Sidecar 对应 `session/steer`。
 
 #### `fork(options?: AcpForkSessionOptions): Promise<Result<AcpSessionHandle, AppError>>`
-基于当前会话分叉出独立的新会话句柄（需 `client.capabilities.fork !== false`，如 `codex-native` 的 `thread/fork`、`claude-native` 的 `fork_session`）。Sidecar 对应 `session/fork`。
+基于当前会话分叉出独立的新会话句柄。Codex 可传 `lastTurnId` 保留该轮，或传 `beforeTurnId` 在该轮之前分叉。Claude SDK 支持 `upToMessageId`。Sidecar 对应 `session/fork`。
 
 #### `rewind(options?: AcpRewindSessionOptions): Promise<Result<unknown, AppError>>`
-回退历史轮次或文件检查点（需 `client.capabilities.rewind === true`，如 `codex-native` 的 `thread/rollback`、`claude-native` 的 `rewind_files`）。Sidecar 对应 `session/rewind`。
+回退历史轮次或文件检查点（需 `client.capabilities.rewind === true`）。Codex 优先使用 `thread/revert`，可传 `beforeTurnId` 或 `numTurns`，旧版本按轮数回退可使用 `thread/rollback`。Claude SDK 使用 `rewindFiles()`，可把 `prompt()` 返回的 `userMessageId` 用作文件检查点。`dryRun` 可预览操作。Sidecar 对应 `session/rewind`。
 
 #### `compact(options?: AcpCompactSessionOptions): Promise<Result<unknown, AppError>>`
 触发主动上下文压缩，支持在具备 `compactionInstructions` 能力时传入 `instructions`（如 `codex-native`、`claude-native`、`pi-native`）。Sidecar 对应 `session/compact`。
@@ -196,19 +196,24 @@ export interface AcpClientCallbacks {
 - `getRuntimePlugin(runtimeId, registry?)`（`@yitom/acp-client/plugin`）：按 ID 或别名解析插件。未知 ID 会返回通用插件。
 - `createRuntimeRegistry(plugins?)` / `createBuiltinRuntimeRegistry(extraPlugins?)`（`@yitom/acp-client/plugin`）：创建独立的可注册实例，也可调用 `DEFAULT_RUNTIME_REGISTRY.clone()` 获取可变副本。
 
-### 内置原生直连运行时（零 `bunx` 依赖）
+### 内置原生运行时
 
-除标准 ACP 运行时外，内置注册表还提供三个直接对接厂商原生 stdio 协议的高性能运行时（均严格遵循**本机 `PATH` 优先**）：
+- `codex-native`（别名 `codex-app-server`）直连本机 `codex app-server`。使用 `requestAgent()` 调用 App Server 原始方法，例如 `thread/goal/get`、`thread/goal/set`、`thread/goal/clear`、`review/start` 和 `mcpServerStatus/list`。需要 OAuth 时，宿主可以用 `account/login/start` 发起流程，并监听 `account/login/completed`。
+- `claude-native` 直接使用本机 Claude CLI 的 `stream-json` 协议。原生控制方法通过 `requestAgent('control/<subtype>', params)` 调用。
+- `claude-sdk` 使用官方 Claude Agent SDK。只在需要该运行时时执行 `npm install @anthropic-ai/claude-agent-sdk@^0.3.330`，然后设置 `runtime: 'claude-sdk'`。它是可选 peer，核心包的构建产物不包含 SDK。每个会话由独立的 SDK Query 管理。
+- `pi-native`（别名 `pi`）直连本机 `pi --mode rpc`，可透传 `pi/*` 命令。
 
-- `codex-native`：直连本机 `codex app-server` JSON-RPC 协议（支持 `codex/*` 原始请求透传）；
-- `claude-native`：直连本机 `claude` CLI 原生 `stream-json` 双向控制协议（零额外 SDK 依赖，支持 `claude/*` 控制请求透传）；
-- `pi-native`（别名 `pi`）：直连本机 `pi --mode rpc` 原生 JSONL-RPC 协议（支持 `pi/*` 命令透传）。
+原生运行时可通过 `createSession({ nativeOptions })` 接收厂商的启动选项。Codex 使用 App Server 的线程选项，例如 `dynamicTools`。Claude SDK 使用 `query()` 的选项，例如 `model`、`hooks` 和 `outputFormat`。函数和进程内 MCP 工具使用 JavaScript SDK 入口传入。
+
+`callbacks.onNativeNotification` 接收原生通知，`callbacks.onNativeRequest` 可回答额外的服务端请求，例如 Codex 的 `item/tool/call`。Codex 的常规审批和 MCP 表单仍走现有的审批与 elicitation 回调。Sidecar 的 `client/connect` 可用 `nativeNotifications: true` 和 `nativeRequests: true` 启用这两条通道。收到 `agent/native_request` 后，用 `agent/respond` 提交 `{ requestId, result }`。
+
+Claude SDK 的会话级原生命令通过 `requestAgent()` 调用并传入 `sessionId`。命令包括 `claude/mcp/status`、`claude/mcp/reconnect`、`claude/mcp/toggle`、`claude/mcp/set`、`claude/task/stop`、`claude/account/read`、`claude/session/rename` 和 `claude/session/tag`。每个客户端独立指定 `CLAUDE_CONFIG_DIR` 时，SDK 分叉、重命名或打标签需要同时提供 `nativeOptions.sessionStore`。
 
 ### 官方 ACP Registry 动态生态与探活（`@yitom/acp-client/plugin`）
 
 - `HttpAcpRegistryCatalog`：拉取官方 ACP Registry（`registry.json`），带内存 TTL、磁盘缓存与离线降级；
 - `NodeManagedRuntimeInstaller`：可选托管安装器（`binary` 下载含 SHA-256 校验与符号链接防逃逸，`npx`/`uvx` 透传），在 `resolveLocalOrManagedCommand` 中始终保持**本机已安装命令优先**；
-- `createPluginFromRegistryAgent` / `registerRegistryAgents`：将官方 Registry 条目批量注册到独立 `RuntimeRegistry`，默认不覆盖已内置的精选插件，并自动匹配挂载 **`BUILTIN_REGISTRY_DIALECTS`**（涵盖 `kimi`、`qwen-code`、`grok`、`cline`、`droid`、`codebuddy`、`devin`、`kiro`、`goose`、`hermes`、`omp`、`auggie`、`dsh` 共 13 套厂商方言与错误分类器）；
+- `createPluginFromRegistryAgent` / `registerRegistryAgents` 将官方 Registry 条目批量注册到独立 `RuntimeRegistry`，默认保留已注册的插件，并按 ID 挂载 `BUILTIN_REGISTRY_DIALECTS` 中的方言和错误分类器。Kilo 和 MiMo Code 复用 OpenCode 方言，并使用各自的 question-tool 环境开关。
 - `resolveRegistryDialectBundle(agentId)`：按官方 Registry ID 或别名查询内置方言包；
 - `BinaryCompatibilityProbe`：基于二进制 `size:mtimeMs` 指纹与一次性临时目录执行无副作用 `initialize` 兼容性探活并持久化缓存。
 
@@ -355,7 +360,9 @@ if (!opened.ok) {
 | `config_options` | 归一化的 `options` |
 | `provider_notice` | 结构化供应商通知（`kind`: `'quota' \| 'retry' \| 'info' \| 'warning' \| 'error'`、`message`） |
 | `context_usage` | 上下文窗口用量（`usedTokens`、`maxTokens`、`inputTokens`、`outputTokens`、`costUsd`） |
-| `subagent_update` | 子 Agent 状态与摘要（`agentId`、`state`、`label`、`summary`、`error`） |
+| `subagent_update` | 子 Agent 状态与摘要。OpenCode 和 Antigravity 的子会话通知还可携带 `parentAgentId`、`childUpdate`、`started` 或 `tokens`。事件通过根会话的订阅交付，子会话的文本和工具事件保留在 `childUpdate` 中。 |
+| `plan_proposed` | Cursor 或 Grok 提议的计划，文本可通过 `text` 读取。 |
+| `thread_goal` | Codex 线程目标的 `state` 和可用时的 `goal`。 |
 | `update` | `updateType` 和原始更新，适用于其他 ACP 更新与扩展 |
 | `prompt_finished` | Agent 返回的 `stopReason` 和响应 |
 | `prompt_failed` | SDK 的结构化 `error` |

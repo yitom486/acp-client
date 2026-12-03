@@ -49,6 +49,8 @@ export {
   type SdkRequestTimeoutKind,
   type TerminalCreateApprovalDecision,
   type TerminalCreateApprovalRequest,
+  type AcpNativeNotification,
+  type AcpNativeRequest,
 } from './ports/transport'
 export type {
   AcpRuntimePlugin,

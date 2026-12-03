@@ -21,7 +21,7 @@ import {
   resolveRegistryDialectBundle,
 } from './catalog'
 
-describe('Registry ACP Dialect Catalog (all 13 dialects)', () => {
+describe('Registry ACP dialect catalog', () => {
   it('auto-attaches matching dialect, error classifier, and capabilities in createPluginFromRegistryAgent', () => {
     const qwenPlugin = createPluginFromRegistryAgent(
       {
@@ -192,7 +192,7 @@ describe('Registry ACP Dialect Catalog (all 13 dialects)', () => {
           },
         },
       }),
-    ).toEqual({ kind: 'question', nonAutoApprovable: true })
+    ).toMatchObject({ kind: 'question', nonAutoApprovable: true, params: { questions: [{ id: '0' }] } })
     expect(
       qwenCodeDialect.normalizeToolCallUpdate?.({
         rawOutput: { type: 'shell_result', output: 'done', exitCode: 0, error: null },

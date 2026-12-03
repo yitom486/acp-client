@@ -8,6 +8,7 @@ import {
 } from '../../../../domain/contracts'
 import type { AcpRuntimePlugin } from '../../../../ports'
 import { prepareCompatibilityResources } from '../../resources/runtime-bindings'
+import { classifyDshError } from '../_shared/dialects/interactive-dialects'
 import { probeDeepseekQuota } from './quota'
 
 export * from './quota'
@@ -105,4 +106,5 @@ export const deepseekRuntimePlugin: AcpRuntimePlugin = {
   quota: {
     probeQuota: () => probeDeepseekQuota(),
   },
+  errors: { classifyError: classifyDshError },
 }

@@ -4,6 +4,8 @@ import type {
   AcpAuthPreflight,
   AcpErrorNextAction,
   AcpErrorStage,
+  AcpElicitationResponse,
+  AcpPermissionOutcome,
   AcpProxySettings,
   AcpRuntimeInfo,
   AppErrorCode,
@@ -127,15 +129,37 @@ export interface RuntimeDialectSessionUpdateResult {
   suppressDefault?: boolean
 }
 
+export interface RuntimeDialectExtensionRequestContext {
+  params: Record<string, unknown>
+  askQuestion: (params: Record<string, unknown>) => Promise<AcpPermissionOutcome>
+  elicit: (params: Record<string, unknown>) => Promise<AcpElicitationResponse>
+  emitUpdate: (update: Record<string, unknown>) => boolean
+}
+
 /**
  * Runtime-specific ACP dialect hooks for normalizing provider quirks into
  * standard domain semantics without leaking vendor conditionals into core.
  */
 export interface RuntimeDialectCapability {
+  /** Extra client handshake metadata needed to opt into provider extensions. */
+  clientMetadata?: Readonly<Record<string, unknown>>
+  /** Provider-specific inbound methods, dispatched after built-in ACP handlers. */
+  extensionRequests?: Readonly<Record<string, (
+    context: RuntimeDialectExtensionRequestContext,
+  ) => unknown | Promise<unknown>>>
+  extensionNotifications?: Readonly<Record<string, (
+    params: Record<string, unknown>,
+  ) => Record<string, unknown> | undefined>>
+  extensionElicitationCompleteMethods?: readonly string[]
   /** Classify provider-specific permission requests (e.g. question prompts or risk warnings). */
   transformPermissionRequest?: (
     context: RuntimeDialectRequestContext,
   ) => AcpNormalizedPermissionRequest | undefined
+  /** Encode replies to permission-shaped provider questions. Return undefined for standard ACP replies. */
+  encodePermissionReply?: (
+    params: Record<string, unknown>,
+    outcome: AcpPermissionOutcome,
+  ) => ({ outcome: AcpPermissionOutcome } & Record<string, unknown>) | undefined
   /** Extract provider-specific events from a raw `session/update` payload. */
   transformSessionUpdate?: (
     context: RuntimeDialectNotificationContext,

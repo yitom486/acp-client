@@ -176,17 +176,17 @@ export class NdjsonJsonRpcPeer {
         return
       }
       const result = await this.handlers.onRequest(method, params, { id, signal: controller.signal })
-      if (!this.closed) {
-        this.writeFrame({ id, result: result ?? {} })
+      if (!this.closed && !controller.signal.aborted) {
+        this.writeFrame({ id, result: result === undefined ? {} : result })
       }
     } catch (error) {
-      if (!this.closed) {
+      if (!this.closed && !controller.signal.aborted) {
         const code = error instanceof JsonRpcResponseError ? error.code : -32000
         const message = error instanceof Error ? error.message : String(error)
         this.writeFrame({ id, error: { code, message } })
       }
     } finally {
-      this.incomingControllers.delete(key)
+      if (this.incomingControllers.get(key) === controller) this.incomingControllers.delete(key)
     }
   }
 
@@ -250,6 +250,14 @@ export class NdjsonJsonRpcPeer {
       method,
       ...(params !== undefined ? { params } : {}),
     })
+  }
+
+  cancelIncomingRequest(id: string | number): void {
+    const key = String(id)
+    const controller = this.incomingControllers.get(key)
+    if (!controller) return
+    this.incomingControllers.delete(key)
+    controller.abort('agent_cancelled')
   }
 
   private settleClosed(error: Error): void {

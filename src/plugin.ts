@@ -30,6 +30,8 @@ export {
 } from './adapters/driven/transport/ndjson-jsonrpc-peer'
 export { createCodexAppServerTransport } from './adapters/driven/transport/codex-app-server-transport'
 export { createClaudeStreamJsonTransport } from './adapters/driven/transport/claude-stream-json-transport'
+export { createClaudeAgentSdkTransport } from './adapters/driven/transport/claude-agent-sdk-transport'
+export { claudeSdkRuntimePlugin } from './adapters/driven/runtimes/claude/claude-sdk'
 export { createPiJsonlRpcTransport } from './adapters/driven/transport/pi-jsonl-rpc-transport'
 export {
   clearClaudeCliFlagCache,

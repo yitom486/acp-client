@@ -11,7 +11,10 @@ type SessionUpdateEvent = { sessionId: string; raw: Record<string, unknown>; isR
   | { type: 'config_options'; options: AcpConfigOption[] }
   | { type: 'provider_notice'; kind: AcpProviderNoticeKind; message: string; detail?: string; resetsAt?: number }
   | { type: 'context_usage'; usedTokens?: number; maxTokens?: number; inputTokens?: number; outputTokens?: number; costUsd?: number }
-  | { type: 'subagent_update'; agentId: string; state?: string; label?: string; summary?: string; error?: string }
+  | { type: 'plan_proposed'; text?: string }
+  | { type: 'thread_goal'; state: 'set' | 'cleared'; goal?: Record<string, unknown> }
+  | { type: 'subagent_update'; agentId: string; state?: string; label?: string; summary?: string; error?: string;
+      parentAgentId?: string; childUpdate?: Record<string, unknown>; started?: boolean; tokens?: number }
   | { type: 'update'; updateType: string }
 )
 
@@ -84,7 +87,19 @@ export function normalizeSessionUpdate(
       ...(typeof update?.costUsd === 'number' ? { costUsd: update.costUsd } : {}),
     }
   }
+  if (updateType === 'plan_proposed') {
+    return {
+      ...base,
+      type: 'plan_proposed',
+      ...(typeof update?.text === 'string' ? { text: update.text } : {}),
+    }
+  }
+  if (updateType === 'thread_goal' && (update?.state === 'set' || update?.state === 'cleared')) {
+    const goal = asRecord(update.goal)
+    return { ...base, type: 'thread_goal', state: update.state, ...(goal ? { goal } : {}) }
+  }
   if (updateType === 'subagent_update' && typeof update?.agentId === 'string') {
+    const childUpdate = asRecord(update.childUpdate)
     return {
       ...base,
       type: 'subagent_update',
@@ -93,6 +108,10 @@ export function normalizeSessionUpdate(
       ...(typeof update.label === 'string' ? { label: update.label } : {}),
       ...(typeof update.summary === 'string' ? { summary: update.summary } : {}),
       ...(typeof update.error === 'string' ? { error: update.error } : {}),
+      ...(typeof update.parentAgentId === 'string' ? { parentAgentId: update.parentAgentId } : {}),
+      ...(childUpdate ? { childUpdate } : {}),
+      ...(update.started === true ? { started: true } : {}),
+      ...(typeof update.tokens === 'number' ? { tokens: update.tokens } : {}),
     }
   }
   return { ...base, type: 'update', updateType }

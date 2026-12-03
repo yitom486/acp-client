@@ -191,7 +191,9 @@ export function connectSdkClient(
  * - 任一触发即 abort（触发 $/cancel_request）并抛出 SdkRequestTimeoutError。
  */
 export async function sdkRequestWithActivity<Response, Params>(
-  agent: ClientContext,
+  agent: {
+    request<T, P>(method: string, params: P, options?: { cancellationSignal?: AbortSignal }): Promise<T>
+  },
   method: string,
   params: Params,
   options: SdkRequestActivityOptions = {},

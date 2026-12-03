@@ -5,7 +5,9 @@ import type {
   AcpHostCapabilities,
   AcpPermissionOutcome,
 } from '../domain/contracts'
-import type { ManagedAgentProcess } from './process-launcher'
+import type { AcpNormalizedPermissionRequest } from '../domain/session/permission'
+import type { LaunchAgentProcessRequest, ManagedAgentProcess } from './process-launcher'
+import type { RuntimeDialectCapability } from './runtime-plugin'
 
 /** Default control-plane RPC timeout: 120s */
 export const ACP_SDK_REQUEST_TIMEOUT_MS = 120_000
@@ -88,12 +90,26 @@ export interface TerminalCreateApprovalDecision {
   reason?: string
 }
 
+export interface AcpNativeNotification {
+  method: string
+  params: Record<string, unknown>
+  sessionId?: string
+}
+
+export interface AcpNativeRequest extends AcpNativeNotification {
+  requestId: string | number
+  signal: AbortSignal
+}
+
 export interface AgentTransportHandlers {
+  dialect?: RuntimeDialectCapability
+  getActiveSessionId?: () => string | undefined
   getWorkspaceRoot: () => string | null
   onPermission: (payload: {
     sessionId?: string
     params: Record<string, unknown>
     signal: AbortSignal
+    normalized?: AcpNormalizedPermissionRequest
   }) => Promise<AcpPermissionOutcome>
   onBeforeTerminalCreate?: (
     payload: TerminalCreateApprovalRequest,
@@ -107,6 +123,8 @@ export interface AgentTransportHandlers {
     signal: AbortSignal
   }) => Promise<AcpElicitationResponse>
   onElicitationComplete?: (params: AcpElicitationCompleteNotification) => void
+  onNativeNotification?: (notification: AcpNativeNotification) => void
+  onNativeRequest?: (request: AcpNativeRequest) => Promise<unknown>
   onSessionUpdate: (params: Record<string, unknown>) => void
   onActivity?: (sessionId?: string) => void
   onPauseActivity?: (sessionId?: string) => () => void
@@ -131,6 +149,9 @@ export interface AgentTransportConnection {
 }
 
 export interface AgentTransportPort {
+  readonly acceptsNativeOptions?: boolean
+  /** Optional launch path for runtimes whose SDK manages child processes. */
+  launch?(request: LaunchAgentProcessRequest): ManagedAgentProcess
   connect(input: {
     process: ManagedAgentProcess
     handlers: AgentTransportHandlers

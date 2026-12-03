@@ -79,6 +79,9 @@ export interface AcpRuntimePlugin {
 ### 扩展能力说明
 
 - **协议方言（`dialect`）**：将单厂商的非标协议怪癖收敛在 `src/adapters/driven/runtimes/<id>/dialect.ts`（跨多个运行时共用逻辑放在 `runtimes/_shared/`）：
+  - `clientMetadata` 将厂商扩展能力写入 `initialize.clientCapabilities._meta`。
+  - `extensionRequests` 和 `extensionNotifications` 按方法名接收入站扩展。提问通过 `askQuestion` 交给宿主处理，沿用审批取消和超时机制。通知可以映射为会话更新。
+  - `encodePermissionReply` 可将标准权限通道中的厂商提问编码成 Agent 所需的回包结构。
   - `transformPermissionRequest`：识别伪装成权限的交互提问（如 `antigravity-cli` 的 `interaction_*`、`cursor` 的 `__ask_question_skip__`），标记 `{ kind: 'question', nonAutoApprovable: true }` 并提取风险提示（`securityWarning`），防止任何自动放行策略误批用户提问；
   - `transformSessionUpdate`：将厂商私有通知或 `_meta` 扩展映射为标准事件（`provider_notice` / `context_usage` / `subagent_update`）；
   - `normalizeToolCallUpdate`：统一非标工具输出字段为标准 `stdout` / `exitCode` / `command`；

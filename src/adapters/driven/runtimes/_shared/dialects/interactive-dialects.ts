@@ -1,12 +1,16 @@
+import { RequestError } from '@agentclientprotocol/sdk'
 import type { AcpSessionEvent } from '../../../../../domain/session/session-events'
 import type {
   RuntimeDialectCapability,
+  RuntimeDialectExtensionRequestContext,
   RuntimeDialectNotificationContext,
   RuntimeDialectRequestContext,
   RuntimeDialectSessionUpdateResult,
   RuntimeErrorClassification,
   RuntimeErrorContext,
 } from '../../../../../ports'
+import { answersForQuestion, questionPermissionParams, readDialectQuestions } from '../dialect-questions'
+import { isAcpPermissionOutcome } from '../../../../../domain/session/permission'
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined
@@ -94,6 +98,13 @@ export const kimiDialect: RuntimeDialectCapability = {
 // ---------------------------------------------------------------------------
 // Qwen Code
 // ---------------------------------------------------------------------------
+function readQwenQuestions(params: Record<string, unknown>) {
+  const meta = asRecord(asRecord(params.toolCall)?._meta)
+  return meta?.qwenInteractionKind === 'user_question' && Array.isArray(meta.qwenQuestions)
+    ? meta.qwenQuestions
+    : undefined
+}
+
 export const qwenCodeDialect: RuntimeDialectCapability = {
   compactCommand: '/compress',
   normalizeToolCallUpdate(update) {
@@ -126,15 +137,33 @@ export const qwenCodeDialect: RuntimeDialectCapability = {
     }
   },
   transformPermissionRequest(context: RuntimeDialectRequestContext) {
-    const toolCall = asRecord(context.params.toolCall)
-    const meta = asRecord(toolCall?._meta)
-    if (meta?.qwenInteractionKind === 'user_question' && Array.isArray(meta.qwenQuestions)) {
-      return {
-        kind: 'question',
-        nonAutoApprovable: true,
-      }
+    const questions = readQwenQuestions(context.params)
+    if (!questions) return undefined
+    const semantics = { kind: 'question' as const, nonAutoApprovable: true }
+    try {
+      return { ...semantics, params: questionPermissionParams(context.params, readDialectQuestions(questions, 'qwen')) }
+    } catch {
+      return semantics
     }
-    return undefined
+  },
+  encodePermissionReply(params, outcome) {
+    const questions = readQwenQuestions(params)
+    if (!questions) return undefined
+    const submit = { outcome: 'selected' as const, optionId: 'proceed_once' }
+    const cancelled = { outcome: { outcome: 'cancelled' as const } }
+    if (outcome.outcome !== 'selected' || !outcome.answers || !isAcpPermissionOutcome(submit, params)) return cancelled
+    try {
+      const answers = readDialectQuestions(questions, 'qwen').map((question, index) => [
+        question.id,
+        answersForQuestion(outcome, question, index)
+          .map((value) => question.options.find((option) => option.id === value)?.label ?? value)
+          .map((value) => value.trim()).filter(Boolean).join(', '),
+      ])
+      if (answers.some(([, answer]) => !answer)) return cancelled
+      return { outcome: submit, answers: Object.fromEntries(answers) }
+    } catch {
+      return cancelled
+    }
   },
 }
 
@@ -276,7 +305,86 @@ export function classifyGrokError(
   return undefined
 }
 
+async function grokQuestion({ params, askQuestion }: RuntimeDialectExtensionRequestContext): Promise<unknown> {
+  if (typeof params.sessionId !== 'string' || typeof params.toolCallId !== 'string') {
+    throw RequestError.invalidParams(undefined, 'Grok question requires a session and tool call')
+  }
+  const questions = readDialectQuestions(params.questions, 'grok')
+  const outcome = await askQuestion(questionPermissionParams(params, questions))
+  if (outcome.outcome === 'cancelled') return outcome
+  const answers: Array<[string, string | string[]]> = []
+  const annotations: Array<[string, { notes: string }]> = []
+  for (const [index, question] of questions.entries()) {
+    const selections = [...new Set(answersForQuestion(outcome, question, index))]
+    const labels: string[] = []
+    const freeText: string[] = []
+    for (const selection of selections) {
+      const option = question.options.find(({ id, label }) => id === selection || label === selection)
+      if (option) labels.push(option.label)
+      else if (selection.trim()) freeText.push(selection.trim())
+    }
+    if (!question.multiSelect && labels.length > 1) {
+      throw RequestError.invalidParams(undefined, 'Select at most one option for this Grok question')
+    }
+    if (freeText.length) {
+      annotations.push([question.question, { notes: freeText.join(', ') }])
+      if (!labels.length) labels.push('Other')
+    }
+    if (labels.length) answers.push([question.question, question.multiSelect ? labels : labels[0]])
+  }
+  return {
+    outcome: 'accepted',
+    answers: Object.fromEntries(answers),
+    ...(annotations.length ? { annotations: Object.fromEntries(annotations) } : {}),
+  }
+}
+
+async function grokElicit({ params, elicit }: RuntimeDialectExtensionRequestContext): Promise<unknown> {
+  if (typeof params.serverName !== 'string' || typeof params.message !== 'string') {
+    throw RequestError.invalidParams(undefined, 'Invalid Grok MCP elicitation')
+  }
+  const message = params.serverName ? `${params.serverName}: ${params.message}` : params.message
+  const answer = await elicit({ ...params, message, mode: params.mode ?? 'form' })
+  return {
+    outcome: answer.action,
+    ...(answer.action === 'accept' && answer.content !== undefined ? { content: answer.content } : {}),
+  }
+}
+
+function grokPlan({ params, emitUpdate }: RuntimeDialectExtensionRequestContext): unknown {
+  if (params.planContent != null && typeof params.planContent !== 'string') {
+    throw RequestError.invalidParams(undefined, 'Invalid Grok plan')
+  }
+  if (!emitUpdate({ sessionUpdate: 'plan_proposed', text: params.planContent })) {
+    throw RequestError.invalidParams(undefined, 'Cannot associate the Grok plan with a session')
+  }
+  return { outcome: 'abandoned', feedback: 'The plan was shown to the user. Wait for their feedback.' }
+}
+
+function grokSessionNotification(params: Record<string, unknown>): Record<string, unknown> | undefined {
+  return typeof params.sessionId === 'string' && asRecord(params.update) ? params : undefined
+}
+
 export const grokDialect: RuntimeDialectCapability = {
+  extensionElicitationCompleteMethods: ['x.ai/mcp/elicit_complete', '_x.ai/mcp/elicit_complete'],
+  extensionRequests: {
+    'x.ai/ask_user_question': grokQuestion,
+    '_x.ai/ask_user_question': grokQuestion,
+    'x.ai/mcp/elicit': grokElicit,
+    '_x.ai/mcp/elicit': grokElicit,
+    'x.ai/exit_plan_mode': grokPlan,
+    '_x.ai/exit_plan_mode': grokPlan,
+  },
+  extensionNotifications: {
+    'x.ai/session_notification': grokSessionNotification,
+    '_x.ai/session_notification': grokSessionNotification,
+    'x.ai/session/update': grokSessionNotification,
+    '_x.ai/session/update': grokSessionNotification,
+    'x.ai/task_backgrounded': grokSessionNotification,
+    '_x.ai/task_backgrounded': grokSessionNotification,
+    'x.ai/task_completed': grokSessionNotification,
+    '_x.ai/task_completed': grokSessionNotification,
+  },
   transformSessionUpdate(context: RuntimeDialectNotificationContext): RuntimeDialectSessionUpdateResult | undefined {
     const update = asRecord(context.raw.update)
     if (!update) return undefined

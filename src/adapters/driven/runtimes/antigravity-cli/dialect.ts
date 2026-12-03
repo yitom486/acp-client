@@ -12,6 +12,7 @@ import type {
   RuntimeErrorContext,
 } from '../../../../ports'
 import { antigravityModelVariantFamilies } from './model-families'
+import { childSessionUpdate } from '../_shared/child-session-update'
 
 const SECURITY_WARNING_MAX_CHARS = 512
 const MAX_QUOTA_NOTICE_LENGTH = 2_048
@@ -328,6 +329,9 @@ export function classifyAntigravityError(
 }
 
 export const antigravityCliDialect: RuntimeDialectCapability = {
+  extensionNotifications: {
+    'antigravity/session/child_update': childSessionUpdate,
+  },
   transformPermissionRequest: transformAntigravityPermissionRequest,
   transformSessionUpdate: transformAntigravitySessionUpdate,
   normalizeToolCallUpdate: normalizeAntigravityToolCallUpdate,

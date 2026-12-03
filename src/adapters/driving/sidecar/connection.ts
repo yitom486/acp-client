@@ -3,6 +3,7 @@ import type { HostTerminalEnvOptions, HostTerminalEnvPolicy } from '../../../por
 import { ACP_CLIENT_VERSION } from '../../../version'
 import { AcpClient } from '../sdk/acp-client'
 import { SidecarElicitations } from './elicitations'
+import { SidecarNativeRequests } from './native-requests'
 import { SidecarPermissions } from './permissions'
 import { sendClientError, sendError, sendNotification, sendResponse } from './rpc-output'
 
@@ -11,6 +12,7 @@ export class SidecarConnection {
   private generation = 0
   readonly permissions = new SidecarPermissions()
   readonly elicitations = new SidecarElicitations()
+  readonly nativeRequests = new SidecarNativeRequests()
 
   constructor(
     private readonly clearSessions: () => void,
@@ -53,6 +55,8 @@ export class SidecarConnection {
         terminalOutputByteLimit,
         terminalEnv,
         hostCapabilities,
+        nativeNotifications,
+        nativeRequests,
         resources,
       } = params ?? {}
       const sanitizeStringList = (value: unknown): string[] | undefined =>
@@ -139,6 +143,16 @@ export class SidecarConnection {
           onElicitationComplete: (payload) => {
             if (generation === this.generation) sendNotification('elicitation/complete', payload)
           },
+          ...(nativeNotifications === true ? {
+            onNativeNotification: (notification) => {
+              if (generation === this.generation) sendNotification('agent/native_notification', notification)
+            },
+          } : {}),
+          ...(nativeRequests === true ? {
+            onNativeRequest: (request) => generation === this.generation
+              ? this.nativeRequests.request(request, effectivePermissionTimeoutMs)
+              : Promise.resolve(undefined),
+          } : {}),
           onLog: (level, msg, meta) => {
             console.error(`[acp:${level}]`, msg, meta ?? '')
           },
@@ -188,6 +202,7 @@ export class SidecarConnection {
     this.clearSessions()
     this.permissions.cancelAll()
     this.elicitations.cancelAll()
+    this.nativeRequests.cancelAll()
     return previous
   }
 }

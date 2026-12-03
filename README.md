@@ -42,9 +42,11 @@
 | 运行时 ID | 显示名称 | 支持等级（Tier） | 本机凭据探测路径 / 环境变量 | 预检 / 启动特性 |
 | :--- | :--- | :--- | :--- | :--- |
 | `codex-acp` | ChatGPT | `tier1-verified` (`2.2.2`) | `~/.codex/auth.json` / 自定义供应商 API Key | 支持隔离 `CODEX_HOME` 生成 `config.toml` |
+| `codex-native` | Codex App Server | `experimental` | 本机 Codex 登录态 | 原生线程、轮次、目标与 MCP 交互 |
 | `opencode` | OpenCode | `tier1-verified` (`1.18.35`) | `$XDG_DATA_HOME/opencode/auth.json` | 遵循 XDG / `%LOCALAPPDATA%` 规范；已通过真实 ACP + 本地 mock 模型验收 |
 | `agy` | Antigravity (legacy bridge) | `tier1-verified` (`0.1.24–0.1.26`) | `@yitom/agy-acp-map` 桥接器 | `tryDirectSessionFirst` 免鉴权直通，保留旧会话 ID 与扩展 |
 | `claude` | Claude | `tier2-contract` (`0.91.0`) | `~/.claude.json` / `ANTHROPIC_API_KEY` | 自动复用本机 Claude Code CLI 登录态；扩展字段已通过契约与 mock 验收 |
+| `claude-sdk` | Claude Agent SDK | `experimental` | Claude Code 登录态 / `ANTHROPIC_API_KEY` | 显式安装可选的 `@anthropic-ai/claude-agent-sdk` 后使用 |
 | `antigravity-cli` | Antigravity | `tier2-contract` | Antigravity CLI 登录态 (`agy acp`) | 自动探测 `PATH` 与 `~/.local/bin/agy`，支持配额探测与浏览器认证 |
 | `cursor-cli` | Cursor | `tier2-contract` | `CURSOR_API_KEY` / 系统 Keychain 登录态 | 自动探测 `%LOCALAPPDATA%\cursor-agent\agent.cmd` |
 | `deepseek` | DeepSeek | `tier2-contract` | `DEEPSEEK_API_KEY` / `~/.dsh/.credentials.yaml` | 缺 key 提前拦截判停，避免子进程秒退 |

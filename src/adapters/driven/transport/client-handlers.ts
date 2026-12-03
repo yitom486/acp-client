@@ -1,4 +1,4 @@
-import { methods, RequestError, type ClientApp } from '@agentclientprotocol/sdk'
+import { methods, RequestError, type ClientApp, type ClientRequestContext } from '@agentclientprotocol/sdk'
 import type { AcpElicitationResponse, AcpPermissionOutcome } from '../../../domain/contracts'
 import { isAcpElicitationResponse } from '../../../domain/session/elicitation'
 import { isAcpPermissionOutcome, pickAllowOptionId } from '../../../domain/session/permission'
@@ -23,6 +23,12 @@ function toServerError(error: unknown, fallback: string): RequestError {
 
 function requireCapability(enabled: boolean | undefined, method: string): void {
   if (enabled === false) throw new RequestError(-32601, `Host capability disabled: ${method}`)
+}
+
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value != null && typeof value === 'object' && !Array.isArray(value)
+    ? value as Record<string, unknown>
+    : undefined
 }
 
 /**
@@ -61,12 +67,10 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
         params,
         signal: ctx.signal,
       })
-      return {
-        outcome:
-          !ctx.signal.aborted && isAcpPermissionOutcome(outcome, params)
-            ? outcome
-            : ({ outcome: 'cancelled' } as AcpPermissionOutcome),
-      }
+      const decision: AcpPermissionOutcome =
+        !ctx.signal.aborted && isAcpPermissionOutcome(outcome, params) ? outcome : { outcome: 'cancelled' }
+      const reply = deps.dialect?.encodePermissionReply?.(params, decision)
+      return reply ?? { outcome: decision }
     } catch (error) {
       console.error('[acp] request_permission 失败', error)
       return { outcome: { outcome: 'cancelled' } as AcpPermissionOutcome }
@@ -236,8 +240,10 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
     }
   }))
 
-  app.onRequest(methods.client.elicitation.create, (ctx) => withIncomingLimit(async () => {
-    const params = ctx.params as unknown as Record<string, unknown>
+  async function handleElicitation(
+    params: Record<string, unknown>,
+    signal: AbortSignal,
+  ): Promise<AcpElicitationResponse> {
     const mode = typeof params.mode === 'string' ? params.mode : ''
     const elicitationCap = deps.hostCapabilities?.elicitation
     const allowed =
@@ -266,9 +272,9 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
         mode,
         message,
         params,
-        signal: ctx.signal,
+        signal,
       })
-      return !ctx.signal.aborted && isAcpElicitationResponse(response)
+      return !signal.aborted && isAcpElicitationResponse(response)
         ? response
         : ({ action: 'cancel' } as AcpElicitationResponse)
     } catch (error) {
@@ -278,22 +284,81 @@ export function registerAcpClientHandlers(app: ClientApp, deps: AcpClientHandler
       resumeActivity?.()
       deps.onActivity?.(sessionId)
     }
-  }))
+  }
 
-  app.onNotification(methods.client.elicitation.complete, async (ctx) => {
-    const params = ctx.params as unknown as Record<string, unknown>
+  app.onRequest(methods.client.elicitation.create, (ctx) => withIncomingLimit(() =>
+    handleElicitation(ctx.params as unknown as Record<string, unknown>, ctx.signal)))
+
+  function handleElicitationComplete(params: Record<string, unknown>): void {
     if (typeof params?.elicitationId !== 'string') return
     deps.onElicitationComplete?.({
       elicitationId: params.elicitationId,
       ...(params._meta !== undefined ? { _meta: params._meta as Record<string, unknown> | null } : {}),
     })
-  })
+  }
+
+  app.onNotification(methods.client.elicitation.complete, (ctx) =>
+    handleElicitationComplete(ctx.params as unknown as Record<string, unknown>))
 
   app.onNotification(methods.client.session.update, async (ctx) => {
     deps.onActivity?.(ctx.params.sessionId)
     deps.onSessionUpdate({
       sessionId: ctx.params.sessionId,
       update: ctx.params.update,
+      ...(ctx.params._meta ? { _meta: ctx.params._meta } : {}),
     } as unknown as Record<string, unknown>)
   })
+
+  const extensionRequests = deps.dialect?.extensionRequests
+  if (extensionRequests) {
+    app.onRequest('*', (ctx: ClientRequestContext<unknown>) => withIncomingLimit(async () => {
+      if (!Object.hasOwn(extensionRequests, ctx.method)) throw new RequestError(-32601, 'Method not found')
+      const params = asRecord(ctx.params)
+      if (!params) throw toInvalidParams('Expected an object for provider request parameters')
+      const sessionId = typeof params.sessionId === 'string' ? params.sessionId : deps.getActiveSessionId?.()
+      deps.onActivity?.(sessionId)
+      const resumeActivity = deps.onPauseActivity?.(sessionId)
+      try {
+        return await extensionRequests[ctx.method]({
+          params,
+          askQuestion: async (question) => {
+            const outcome = await deps.onPermission({
+              sessionId,
+              params: question,
+              signal: ctx.signal,
+              normalized: { kind: 'question', nonAutoApprovable: true },
+            })
+            return !ctx.signal.aborted && isAcpPermissionOutcome(outcome, question) ? outcome : { outcome: 'cancelled' }
+          },
+          elicit: (payload) => handleElicitation({ ...payload, sessionId }, ctx.signal),
+          emitUpdate: (update) => {
+            if (!sessionId || ctx.signal.aborted) return false
+            deps.onSessionUpdate({ sessionId, update })
+            return true
+          },
+        })
+      } finally {
+        resumeActivity?.()
+        deps.onActivity?.(sessionId)
+      }
+    }))
+  }
+
+  const extensionNotifications = deps.dialect?.extensionNotifications
+  const completionMethods = deps.dialect?.extensionElicitationCompleteMethods
+  if (extensionNotifications || completionMethods) {
+    app.onNotification('*', (ctx) => {
+      const params = asRecord(ctx.params)
+      if (!params) return
+      if (completionMethods?.includes(ctx.method)) {
+        handleElicitationComplete(params)
+        return
+      }
+      if (!extensionNotifications || !Object.hasOwn(extensionNotifications, ctx.method)) return
+      const update = extensionNotifications[ctx.method](params)
+      if (!update) return
+      if (typeof update.sessionId === 'string') deps.onActivity?.(update.sessionId)
+      deps.onSessionUpdate(update)
+    })
+  }
 }

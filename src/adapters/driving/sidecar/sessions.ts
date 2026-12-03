@@ -67,7 +67,7 @@ export class SidecarSessions {
             return sendClientUnavailable(id, 'open_session')
           }
 
-          const { resumeSessionId, restorePolicy, mcpServers, trustedMcpTools, codeMode, suppressReplayUpdates } = params ?? {}
+          const { resumeSessionId, restorePolicy, mcpServers, trustedMcpTools, codeMode, suppressReplayUpdates, nativeOptions } = params ?? {}
           let parsedTrustedMcpTools: AcpTrustedMcpRule[] | undefined
           if (trustedMcpTools !== undefined) {
             const parsed = parseSidecarTrustedMcpRules(trustedMcpTools)
@@ -84,6 +84,7 @@ export class SidecarSessions {
             ...(parsedTrustedMcpTools ? { trustedMcpTools: parsedTrustedMcpTools } : {}),
             codeMode,
             suppressReplayUpdates,
+            nativeOptions,
           })
 
           if (!sessionResult.ok) {
@@ -294,10 +295,10 @@ export class SidecarSessions {
 
       case 'session/fork': {
         const current = connection.client
-        const { sessionId, cwd, upToMessageId } = params ?? {}
+        const { sessionId, cwd, upToMessageId, lastTurnId, beforeTurnId } = params ?? {}
         const entry = this.active.get(sessionId)
         if (!current || !entry) return sendSessionUnavailable(id, 'fork_session', sessionId)
-        const res = await entry.handle.fork({ cwd, upToMessageId })
+        const res = await entry.handle.fork({ cwd, upToMessageId, lastTurnId, beforeTurnId })
         if (!res.ok) return sendClientError(id, res.error, -32003)
         const forkedHandle = res.value
         const activeEntry: ActiveSidecarSession = {
@@ -315,10 +316,10 @@ export class SidecarSessions {
       }
 
       case 'session/rewind': {
-        const { sessionId, numTurns, userMessageId, checkpointId, dryRun } = params ?? {}
+        const { sessionId, numTurns, userMessageId, checkpointId, beforeTurnId, dryRun } = params ?? {}
         const entry = this.active.get(sessionId)
         if (!entry) return sendSessionUnavailable(id, 'rewind_session', sessionId)
-        const res = await entry.handle.rewind({ numTurns, userMessageId, checkpointId, dryRun })
+        const res = await entry.handle.rewind({ numTurns, userMessageId, checkpointId, beforeTurnId, dryRun })
         if (!res.ok) return sendClientError(id, res.error, -32006)
         sendResponse(id, { result: res.value ?? null })
         break

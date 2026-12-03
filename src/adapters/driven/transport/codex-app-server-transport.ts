@@ -11,13 +11,15 @@ import {
   type SdkRequestActivityController,
   type SdkRequestActivityOptions,
 } from '../../../ports'
-import { NdjsonJsonRpcPeer } from './ndjson-jsonrpc-peer'
+import { JsonRpcResponseError, NdjsonJsonRpcPeer } from './ndjson-jsonrpc-peer'
 import { createSdkRequestActivityController } from './sdk-client'
 
 const CODEX_APPROVAL_METHODS = new Set([
   'item/commandExecution/requestApproval',
   'item/fileChange/requestApproval',
   'item/permissions/requestApproval',
+  'applyPatchApproval',
+  'execCommandApproval',
 ])
 
 function asRecord(value: unknown): Record<string, unknown> | undefined {
@@ -27,6 +29,20 @@ function asRecord(value: unknown): Record<string, unknown> | undefined {
 
 function asString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value : undefined
+}
+
+function readNamedValues(value: unknown): Record<string, string> {
+  if (!Array.isArray(value)) return {}
+  return Object.fromEntries(value.flatMap((entry) => {
+    const row = asRecord(entry)
+    return typeof row?.name === 'string' && typeof row.value === 'string' ? [[row.name, row.value]] : []
+  }))
+}
+
+function legacyHistory(error: unknown): boolean {
+  return error instanceof JsonRpcResponseError && (
+    error.code === -32601 || /only supports paginated threads|(?:legacy|unpaginated) thread/i.test(error.message)
+  )
 }
 
 interface CodexModelEntry {
@@ -175,6 +191,8 @@ function mapCodexToolKind(itemType: string): string {
 interface ActiveTurnWaiter {
   threadId: string
   turnId?: string
+  cancelRequested?: boolean
+  interruptSent?: boolean
   resolve: (result: { stopReason: string; turn?: unknown }) => void
   reject: (error: Error) => void
   activity?: SdkRequestActivityController
@@ -188,6 +206,7 @@ interface ActiveTurnWaiter {
  */
 export function createCodexAppServerTransport(): AgentTransportPort {
   return {
+    acceptsNativeOptions: true,
     connect({ process: managedProcess, handlers, clientInfo }): AgentTransportConnection {
       const child = managedProcess.rawHandle as ChildProcessWithoutNullStreams | undefined
       if (!child) {
@@ -198,6 +217,18 @@ export function createCodexAppServerTransport(): AgentTransportPort {
       const sessionOptions = new Map<string, { model?: string; effort?: string }>()
       const activeTurns = new Map<string, ActiveTurnWaiter>()
 
+      const interruptTurn = async (active: ActiveTurnWaiter): Promise<void> => {
+        active.cancelRequested = true
+        if (!active.turnId || active.interruptSent) return
+        active.interruptSent = true
+        try {
+          await peer.request('turn/interrupt', { threadId: active.threadId, turnId: active.turnId }, { timeoutMs: 5_000 })
+        } catch (error) {
+          active.interruptSent = false
+          throw error
+        }
+      }
+
       const emitUpdate = (sessionId: string, update: Record<string, unknown>) => {
         handlers.onActivity?.(sessionId)
         handlers.onSessionUpdate({ sessionId, update })
@@ -205,11 +236,28 @@ export function createCodexAppServerTransport(): AgentTransportPort {
 
       const handleNotification = (method: string, params: Record<string, unknown>) => {
         const threadId = asString(params.threadId) ?? asString(asRecord(params.thread)?.id)
+        if (method === 'serverRequest/resolved' &&
+            (typeof params.requestId === 'number' || typeof params.requestId === 'string')) {
+          peer.cancelIncomingRequest(params.requestId)
+        }
+        try {
+          handlers.onNativeNotification?.({ method, params, ...(threadId ? { sessionId: threadId } : {}) })
+        } catch {
+          // Observers must not prevent the transport from settling turns.
+        }
         if (!threadId) return
 
         const active = activeTurns.get(threadId)
         active?.activity?.touch()
 
+        if (method === 'thread/goal/updated' || method === 'thread/goal/cleared') {
+          emitUpdate(threadId, {
+            sessionUpdate: 'thread_goal',
+            state: method === 'thread/goal/cleared' ? 'cleared' : 'set',
+            goal: params.goal,
+          })
+          return
+        }
         if (method === 'item/agentMessage/delta') {
           const delta = typeof params.delta === 'string' ? params.delta : undefined
           if (delta) {
@@ -357,13 +405,14 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           const turnId = asString(asRecord(params.turn)?.id)
           if (active && turnId && !active.turnId) {
             active.turnId = turnId
+            if (active.cancelRequested) void interruptTurn(active).catch(() => undefined)
           }
           return
         }
 
         if (method === 'turn/completed') {
           const turn = asRecord(params.turn)
-          if (active) {
+          if (active && (!active.turnId || asString(turn?.id) === active.turnId)) {
             activeTurns.delete(threadId)
             active.clearTimers()
             active.resolve({
@@ -400,11 +449,41 @@ export function createCodexAppServerTransport(): AgentTransportPort {
         params: Record<string, unknown>,
         context: { id: string | number; signal: AbortSignal },
       ): Promise<unknown> => {
+        if (method === 'currentTime/read') return { currentTimeAt: Math.floor(Date.now() / 1000) }
+        if (method === 'mcpServer/elicitation/request') {
+          const sessionId = asString(params.threadId)
+          const mode = asString(params.mode) ?? ''
+          const enabled = mode === 'form' ? handlers.hostCapabilities?.elicitation?.form
+            : mode === 'url' ? handlers.hostCapabilities?.elicitation?.url : false
+          if (enabled && handlers.onElicitation) {
+            const resume = handlers.onPauseActivity?.(sessionId)
+            try {
+              const response = await handlers.onElicitation({
+                sessionId, requestId: context.id, mode, message: asString(params.message) ?? '',
+                params, signal: context.signal,
+              })
+              if (!context.signal.aborted) {
+                return {
+                  action: response.action,
+                  content: response.action === 'accept' ? response.content ?? null : null,
+                  _meta: response._meta ?? null,
+                }
+              }
+            } finally {
+              resume?.()
+              handlers.onActivity?.(sessionId)
+            }
+          } else if (mode !== 'form' && mode !== 'url' && handlers.onNativeRequest) {
+            const response = await handlers.onNativeRequest({ method, params, sessionId, requestId: context.id, signal: context.signal })
+            if (response !== undefined && !context.signal.aborted) return response
+          }
+          return { action: 'cancel', content: null, _meta: null }
+        }
         if (CODEX_APPROVAL_METHODS.has(method)) {
-          const threadId = asString(params.threadId)
-          const itemId = asString(params.itemId) ?? String(context.id)
+          const threadId = asString(params.threadId) ?? asString(params.conversationId)
+          const itemId = asString(params.itemId) ?? asString(params.callId) ?? String(context.id)
           const title =
-            asString(params.command) ??
+            asString(params.command) ?? (Array.isArray(params.command) ? params.command.join(' ') : undefined) ??
             asString(params.reason) ??
             method
           const options = mapCodexApprovalOptions(params)
@@ -413,7 +492,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             toolCall: {
               toolCallId: itemId,
               title,
-              kind: method === 'item/fileChange/requestApproval' ? 'edit' : 'execute',
+              kind: method === 'item/fileChange/requestApproval' || method === 'applyPatchApproval' ? 'edit' : 'execute',
               rawInput: params,
             },
             options,
@@ -427,10 +506,19 @@ export function createCodexAppServerTransport(): AgentTransportPort {
               params: acpParams,
               signal: context.signal,
             })
-            if (outcome.outcome === 'selected' && outcome.optionId) {
-              return { decision: outcome.optionId }
+            const selected = !context.signal.aborted && outcome.outcome === 'selected' &&
+              options.some((option) => option.optionId === outcome.optionId) ? outcome.optionId : undefined
+            if (method === 'item/permissions/requestApproval') {
+              const approved = selected === 'accept' || selected === 'acceptForSession'
+              return { permissions: approved ? asRecord(params.permissions) ?? {} : {}, scope: selected === 'acceptForSession' ? 'session' : 'turn' }
             }
-            return { decision: 'cancel' }
+            if (method === 'applyPatchApproval' || method === 'execCommandApproval') {
+              if (selected === 'accept') return { decision: 'approved' }
+              if (selected === 'acceptForSession') return { decision: 'approved_for_session' }
+              if (selected === 'decline') return { decision: { denied: { rejection: 'Declined by host' } } }
+              return { decision: 'abort' }
+            }
+            return { decision: selected ?? 'cancel' }
           } finally {
             resumeTurn?.()
             resumeActivity?.()
@@ -485,6 +573,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
                       ],
               },
               signal: context.signal,
+              normalized: { kind: 'question', nonAutoApprovable: true },
             })
             if (outcome.outcome === 'selected') {
               if (outcome.answers && Object.keys(outcome.answers).length > 0) {
@@ -506,7 +595,21 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           }
         }
 
-        throw new Error(`Unsupported codex app-server request: ${method}`)
+        const sessionId = asString(params.threadId)
+        const resume = handlers.onPauseActivity?.(sessionId)
+        try {
+          const result = await handlers.onNativeRequest?.({
+            method, params, sessionId, requestId: context.id, signal: context.signal,
+          })
+          if (result !== undefined && !context.signal.aborted) return result
+          if (method === 'item/tool/call') {
+            return { success: false, contentItems: [{ type: 'inputText', text: 'No host handled this dynamic tool call.' }] }
+          }
+          throw new JsonRpcResponseError(-32601, `No host handler for Codex request: ${method}`)
+        } finally {
+          resume?.()
+          handlers.onActivity?.(sessionId)
+        }
       }
 
       const peer = new NdjsonJsonRpcPeer(
@@ -562,11 +665,12 @@ export function createCodexAppServerTransport(): AgentTransportPort {
         return {
           protocolVersion: 1,
           authMethods: needsAuth
-            ? [{ id: 'chatgpt', name: 'Codex / ChatGPT Sign-in' }]
+            ? [{ id: 'chatgpt', name: 'Codex / ChatGPT Sign-in', type: 'terminal' }]
             : [],
           agentInfo: {
             name: asString(serverInfo?.name) ?? 'codex-app-server',
-            version: asString(serverInfo?.version) ?? asString(rawInit?.version),
+            version: asString(serverInfo?.version) ?? asString(rawInit?.version) ??
+              asString(rawInit?.userAgent)?.match(/^[^/]+\/([^\s]+)/)?.[1],
           },
           agentCapabilities: {
             loadSession: true,
@@ -595,12 +699,13 @@ export function createCodexAppServerTransport(): AgentTransportPort {
       ): Promise<Record<string, unknown>> => {
         const cwd = asString(params.cwd) ?? handlers.getWorkspaceRoot() ?? process.cwd()
         const rpcMethod = mode === 'resume' ? 'thread/resume' : 'thread/start'
+        const nativeOptions = asRecord(params.nativeOptions) ?? {}
         const rpcParams: Record<string, unknown> =
           mode === 'resume'
-            ? { threadId: asString(params.sessionId), cwd }
-            : { cwd, threadSource: 'user' }
+            ? { ...nativeOptions, threadId: asString(params.sessionId), path: undefined, cwd }
+            : { threadSource: 'user', historyMode: 'paginated', ...nativeOptions, cwd }
         if (Array.isArray(params.mcpServers) && params.mcpServers.length > 0) {
-          const mcpConfig: Record<string, Record<string, unknown>> = {}
+          const mcpConfig: Record<string, Record<string, unknown>> = Object.create(null)
           for (const entry of params.mcpServers) {
             const s = asRecord(entry)
             const name = asString(s?.name)
@@ -608,18 +713,19 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             if (asString(s.url)) {
               mcpConfig[name] = {
                 url: asString(s.url),
-                ...(Array.isArray(s.headers) ? { headers: s.headers } : {}),
+                ...(Array.isArray(s.headers) ? { http_headers: readNamedValues(s.headers) } : {}),
               }
             } else if (asString(s.command)) {
               mcpConfig[name] = {
                 command: asString(s.command),
                 ...(Array.isArray(s.args) ? { args: s.args } : {}),
-                ...(Array.isArray(s.env) ? { env: s.env } : {}),
+                ...(Array.isArray(s.env) ? { env: readNamedValues(s.env) } : {}),
               }
             }
           }
           if (Object.keys(mcpConfig).length > 0) {
-            rpcParams.config = { mcp_servers: mcpConfig }
+            const config = asRecord(rpcParams.config)
+            rpcParams.config = { ...config, mcp_servers: { ...asRecord(config?.mcp_servers), ...mcpConfig } }
           }
         }
 
@@ -641,6 +747,72 @@ export function createCodexAppServerTransport(): AgentTransportPort {
         }
       }
 
+      type RequestOptions = Parameters<AgentRpcEndpoint['request']>[2]
+
+      const replayItem = (threadId: string, raw: unknown) => {
+        const item = asRecord(raw)
+        if (!item) return
+        if (item.type === 'agentMessage' && typeof item.text === 'string') {
+          emitUpdate(threadId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: item.text } })
+        } else if (item.type === 'userMessage') {
+          const blocks = Array.isArray(item.content) ? item.content : [{ type: 'text', text: item.text }]
+          for (const block of blocks) {
+            const content = asRecord(block)
+            if (content?.type === 'text' && typeof content.text === 'string') {
+              emitUpdate(threadId, { sessionUpdate: 'user_message_chunk', content })
+            }
+          }
+        }
+      }
+
+      const replayHistory = async (threadId: string, options?: RequestOptions): Promise<void> => {
+        let cursor: string | undefined
+        const seen = new Set<string>()
+        do {
+          let page: Record<string, unknown> | undefined
+          try {
+            page = asRecord(await peer.request('thread/items/list', { threadId, sortDirection: 'asc', cursor }, options))
+            if (!Array.isArray(page?.data)) throw new Error('Codex did not return an item page')
+          } catch (error) {
+            if (cursor || !legacyHistory(error)) throw error
+            const result = asRecord(await peer.request('thread/read', { threadId, includeTurns: true }, options))
+            const thread = asRecord(result?.thread) ?? result
+            for (const raw of Array.isArray(thread?.turns) ? thread.turns : []) {
+              const turn = asRecord(raw)
+              for (const item of Array.isArray(turn?.items) ? turn.items : []) replayItem(threadId, item)
+            }
+            return
+          }
+          for (const entry of page.data as unknown[]) replayItem(threadId, asRecord(entry)?.item)
+          cursor = asString(page.nextCursor)
+          if (cursor && seen.has(cursor)) throw new Error('Codex returned a repeated history cursor')
+          if (cursor) seen.add(cursor)
+        } while (cursor)
+      }
+
+      const turnByDistance = async (threadId: string, distance: number, options?: RequestOptions): Promise<string> => {
+        let cursor: string | undefined
+        let remaining = distance
+        const seen = new Set<string>()
+        do {
+          const page = asRecord(await peer.request('thread/turns/list', {
+            threadId, sortDirection: 'desc', itemsView: 'notLoaded', limit: Math.min(remaining, 100), cursor,
+          }, options))
+          const turns = Array.isArray(page?.data) ? page.data : undefined
+          if (!turns) throw new Error('Codex did not return a turn page')
+          if (turns.length >= remaining) {
+            const id = asString(asRecord(turns[remaining - 1])?.id)
+            if (!id) throw new Error('Codex returned a turn without an ID')
+            return id
+          }
+          remaining -= turns.length
+          cursor = asString(page?.nextCursor)
+          if (cursor && seen.has(cursor)) throw new Error('Codex returned a repeated turn cursor')
+          if (cursor) seen.add(cursor)
+        } while (cursor)
+        throw new JsonRpcResponseError(-32602, 'Thread has fewer turns than requested')
+      }
+
       const runPromptTurn = async (
         params: Record<string, unknown>,
         options?: SdkRequestActivityOptions,
@@ -652,6 +824,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
         }
 
         const input = translatePromptBlocksToCodexInput(params)
+        if (!input.length) throw new JsonRpcResponseError(-32602, 'Codex requires supported prompt content')
         const opts = sessionOptions.get(threadId)
 
         let idleTimer: ReturnType<typeof setTimeout> | undefined
@@ -678,11 +851,9 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           activeTurns.set(threadId, waiter)
 
           const triggerTimeout = (kind: 'idle' | 'max_duration', durationMs: number) => {
-            if (!activeTurns.delete(threadId)) return
+            if (activeTurns.get(threadId) !== waiter) return
             clearTimers()
-            if (waiter.turnId) {
-              void peer.request('turn/interrupt', { threadId, turnId: waiter.turnId }, { timeoutMs: 5_000 }).catch(() => undefined)
-            }
+            void interruptTurn(waiter).catch(() => undefined)
             reject(new SdkRequestTimeoutError(kind, 'session/prompt', durationMs))
           }
 
@@ -700,7 +871,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             waiter.activity = {
               touch() {
                 originalTouch?.()
-                if (pausedCount === 0) rearm()
+                if (pausedCount === 0 && !waiter.cancelRequested) rearm()
               },
               pause() {
                 pausedCount += 1
@@ -715,7 +886,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
                   released = true
                   pausedCount = Math.max(0, pausedCount - 1)
                   releaseOuter?.()
-                  if (pausedCount === 0 && activeTurns.has(threadId)) rearm()
+                  if (pausedCount === 0 && !waiter.cancelRequested && activeTurns.get(threadId) === waiter) rearm()
                 }
               },
             }
@@ -728,32 +899,24 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           }
         })
 
-        try {
-          const startRes = asRecord(
-            await peer.request(
-              'turn/start',
-              {
-                threadId,
-                input,
-                ...(opts?.model ? { model: opts.model } : {}),
-                ...(opts?.effort ? { effort: opts.effort } : {}),
-              },
-              { timeoutMs: ACP_SDK_REQUEST_TIMEOUT_MS },
-            ),
-          )
-          const turnId = asString(asRecord(startRes?.turn)?.id)
-          const waiter = activeTurns.get(threadId)
-          if (waiter && turnId) {
-            waiter.turnId = turnId
+        const starting = activeTurns.get(threadId)!
+        void peer.request('turn/start', {
+          threadId,
+          input,
+          ...(opts?.model ? { model: opts.model } : {}),
+          ...(opts?.effort ? { effort: opts.effort } : {}),
+        }, { timeoutMs: ACP_SDK_REQUEST_TIMEOUT_MS }).then((response) => {
+          const turnId = asString(asRecord(asRecord(response)?.turn)?.id)
+          if (activeTurns.get(threadId) === starting && turnId) {
+            starting.turnId = turnId
+            if (starting.cancelRequested) void interruptTurn(starting).catch(() => undefined)
           }
-        } catch (error) {
-          const waiter = activeTurns.get(threadId)
-          if (waiter) {
-            activeTurns.delete(threadId)
-            waiter.clearTimers()
-          }
-          throw error
-        }
+        }).catch((error: unknown) => {
+          if (activeTurns.get(threadId) !== starting) return
+          activeTurns.delete(threadId)
+          starting.clearTimers()
+          starting.reject(error instanceof Error ? error : new Error(String(error)))
+        })
 
         return await turnPromise
       }
@@ -776,29 +939,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           }
           if (method === 'session/load') {
             const opened = await openThread('resume', rec, options?.timeoutMs)
-            const threadId = asString(opened.sessionId)
-            if (threadId) {
-              const threadData = asRecord(
-                await peer
-                  .request('thread/read', { threadId, includeTurns: true }, { timeoutMs: options?.timeoutMs ?? 15_000 })
-                  .catch(() => null),
-              )
-              const thread = asRecord(threadData?.thread) ?? threadData
-              const turns = Array.isArray(thread?.turns) ? thread.turns : []
-              for (const rawTurn of turns) {
-                const items = Array.isArray(asRecord(rawTurn)?.items) ? (asRecord(rawTurn)!.items as unknown[]) : []
-                for (const rawItem of items) {
-                  const item = asRecord(rawItem)
-                  const type = asString(item?.type)
-                  const text = asString(item?.text)
-                  if (type === 'userMessage' && text) {
-                    emitUpdate(threadId, { sessionUpdate: 'user_message_chunk', content: { type: 'text', text } })
-                  } else if (type === 'agentMessage' && text) {
-                    emitUpdate(threadId, { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text } })
-                  }
-                }
-              }
-            }
+            await replayHistory(String(opened.sessionId), options)
             return opened as T
           }
           if (method === 'session/delete') {
@@ -813,12 +954,16 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             const threadId = asString(rec.sessionId)
             if (!threadId) throw new Error('session/steer requires sessionId')
             const active = activeTurns.get(threadId)
+            if (!active?.turnId || active.cancelRequested) {
+              throw new JsonRpcResponseError(-32602, 'Codex has no steerable turn in this session')
+            }
             const input = translatePromptBlocksToCodexInput(rec)
+            if (!input.length) throw new JsonRpcResponseError(-32602, 'Codex requires supported steering content')
             return (await peer.request(
               'turn/steer',
               {
                 threadId,
-                ...(active?.turnId ? { expectedTurnId: active.turnId } : {}),
+                expectedTurnId: active.turnId,
                 input,
               },
               options,
@@ -827,12 +972,17 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           if (method === 'session/fork') {
             const threadId = asString(rec.sessionId)
             if (!threadId) throw new Error('session/fork requires sessionId')
+            const lastTurnId = asString(rec.lastTurnId) ?? asString(rec.upToMessageId)
+            const beforeTurnId = asString(rec.beforeTurnId)
+            if (lastTurnId && beforeTurnId) throw new JsonRpcResponseError(-32602, 'Specify one fork boundary')
             const forked = asRecord(
               await peer.request(
                 'thread/fork',
                 {
                   threadId,
                   ...(asString(rec.cwd) ? { cwd: asString(rec.cwd) } : {}),
+                  ...(lastTurnId ? { lastTurnId } : {}),
+                  ...(beforeTurnId ? { beforeTurnId } : {}),
                 },
                 options,
               ),
@@ -851,9 +1001,22 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           if (method === 'session/rewind') {
             const threadId = asString(rec.sessionId)
             if (!threadId) throw new Error('session/rewind requires sessionId')
-            const numTurns = typeof rec.numTurns === 'number' && rec.numTurns > 0 ? Math.floor(rec.numTurns) : 1
-            return (await peer.request('thread/rollback', { threadId, numTurns }, options)) as T
+            const explicitTurnId = asString(rec.beforeTurnId) ?? asString(rec.checkpointId)
+            const numTurns = rec.numTurns ?? 1
+            if (typeof numTurns !== 'number' || !Number.isSafeInteger(numTurns) || numTurns < 1) {
+              throw new JsonRpcResponseError(-32602, 'numTurns must be a positive integer')
+            }
+            try {
+              const beforeTurnId = explicitTurnId ?? await turnByDistance(threadId, numTurns, options)
+              if (rec.dryRun === true) return { threadId, beforeTurnId } as T
+              return await peer.request<T>('thread/revert', { threadId, beforeTurnId }, options)
+            } catch (error) {
+              if (explicitTurnId || !legacyHistory(error)) throw error
+              if (rec.dryRun === true) return { threadId, numTurns, legacy: true } as T
+              return await peer.request<T>('thread/rollback', { threadId, numTurns }, options)
+            }
           }
+          if (method === 'logout') return await peer.request<T>('account/logout', undefined, options)
           if (method === 'session/compact') {
             const threadId = asString(rec.sessionId)
             if (!threadId) throw new Error('session/compact requires sessionId')
@@ -864,7 +1027,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
               await peer.request('thread/list', rec, {
                 timeoutMs: options?.timeoutMs ?? ACP_SDK_REQUEST_TIMEOUT_MS,
                 cancellationSignal: options?.cancellationSignal,
-              }).catch(() => ({ data: [], nextCursor: null })),
+              }),
             )
             const rows = Array.isArray(listed?.data) ? listed.data : []
             const sessions = rows
@@ -876,7 +1039,9 @@ export function createCodexAppServerTransport(): AgentTransportPort {
                   sessionId: id,
                   cwd: asString(r?.cwd) ?? handlers.getWorkspaceRoot() ?? '',
                   title: asString(r?.name) ?? asString(r?.title) ?? null,
-                  updatedAt: asString(r?.updatedAt) ?? null,
+                  updatedAt: asString(r?.updatedAt) ??
+                    (typeof r?.updatedAt === 'number' && Number.isFinite(r.updatedAt)
+                      ? new Date(r.updatedAt * 1000).toISOString() : null),
                 }
               })
               .filter(Boolean)
@@ -936,11 +1101,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           if (method === 'session/cancel') {
             const threadId = asString(asRecord(params)?.sessionId)
             const active = threadId ? activeTurns.get(threadId) : undefined
-            if (threadId && active?.turnId) {
-              await peer
-                .request('turn/interrupt', { threadId, turnId: active.turnId }, { timeoutMs: 5_000 })
-                .catch(() => undefined)
-            }
+            if (active) await interruptTurn(active)
             return
           }
           peer.notify(method, params)

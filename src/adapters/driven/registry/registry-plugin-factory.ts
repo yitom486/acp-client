@@ -125,6 +125,8 @@ export function createPluginFromRegistryAgent(
   const selected = selectRegistryDistribution(agent, targetKey)
   if (!selected) return null
   const bundle = resolveRegistryDialectBundle(agent.id)
+  const selectedEnv = selected.target.env
+  const targetEnv = bundle?.spawnEnv ? { ...selectedEnv, ...bundle.spawnEnv } : selectedEnv
   const bundleExtras = {
     ...(bundle?.capabilities ? { capabilities: bundle.capabilities } : {}),
     ...(bundle?.dialect ? { dialect: bundle.dialect } : {}),
@@ -135,7 +137,6 @@ export function createPluginFromRegistryAgent(
     const candidates = localCommandCandidates(selected.target.cmd, platform)
     const defaultCommand = candidates[0] ?? agent.id
     const defaultArgs = [...(selected.target.args ?? [])]
-    const targetEnv = selected.target.env
 
     return {
       id: agent.id,
@@ -177,7 +178,6 @@ export function createPluginFromRegistryAgent(
   if (selected.kind === 'npx') {
     const runner = options?.npxCommand?.trim() || 'npx'
     const args = ['-y', selected.target.package, ...(selected.target.args ?? [])]
-    const targetEnv = selected.target.env
     return {
       id: agent.id,
       ...bundleExtras,
@@ -206,7 +206,6 @@ export function createPluginFromRegistryAgent(
 
   const runner = options?.uvxCommand?.trim() || 'uvx'
   const args = [selected.target.package, ...(selected.target.args ?? [])]
-  const targetEnv = selected.target.env
   return {
     id: agent.id,
     ...bundleExtras,

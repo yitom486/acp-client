@@ -1,6 +1,6 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
-import type { AcpConfigOption, AcpConfigOptionValue } from '../../../domain/contracts'
+import type { AcpConfigOption, AcpConfigOptionValue, AcpSessionModes } from '../../../domain/contracts'
 import {
   ACP_SDK_REQUEST_TIMEOUT_MS,
   SdkRequestTimeoutError,
@@ -72,6 +72,100 @@ export const CLAUDE_EFFORT_THINKING_TOKENS: Readonly<Record<string, number>> = {
   medium: 10_000,
   high: 32_000,
   max: 64_000,
+}
+
+export const CLAUDE_PERMISSION_MODES: ReadonlyArray<{
+  id: string
+  name: string
+  description: string
+}> = [
+  {
+    id: 'default',
+    name: 'Default',
+    description: 'Ask before running commands or editing files',
+  },
+  {
+    id: 'acceptEdits',
+    name: 'Accept Edits',
+    description: 'Auto-approve file edits; ask before running commands',
+  },
+  {
+    id: 'plan',
+    name: 'Plan',
+    description: 'Read-only planning mode; draft a plan before acting',
+  },
+  {
+    id: 'bypassPermissions',
+    name: 'Full Access',
+    description: 'Bypass permission prompts when permitted by Claude CLI',
+  },
+]
+
+export function buildClaudeModes(currentModeId?: string): AcpSessionModes {
+  const availableModes = CLAUDE_PERMISSION_MODES.map((m) => ({
+    id: m.id,
+    name: m.name,
+    description: m.description,
+  }))
+  const resolved =
+    currentModeId && availableModes.some((m) => m.id === currentModeId)
+      ? currentModeId
+      : 'default'
+  return {
+    currentModeId: resolved,
+    availableModes,
+  }
+}
+
+export function parseClaudeCommands(
+  raw: unknown,
+): Array<{ name: string; description?: string }> {
+  if (!Array.isArray(raw)) return []
+  const out: Array<{ name: string; description?: string }> = []
+  for (const item of raw) {
+    if (typeof item === 'string' && item.trim().length > 0) {
+      out.push({ name: item.trim() })
+      continue
+    }
+    const rec = asRecord(item)
+    const name = asString(rec?.name)
+    if (!name) continue
+    const description = asString(rec?.description)
+    out.push({ name, ...(description ? { description } : {}) })
+  }
+  return out
+}
+
+const CLAUDE_RATE_LIMIT_LABELS: Readonly<Record<string, string>> = {
+  five_hour: '5h limit',
+  seven_day: 'Weekly limit',
+  seven_day_opus: 'Weekly Opus limit',
+  seven_day_sonnet: 'Weekly Sonnet limit',
+  overage: 'Extra usage',
+}
+
+export function formatClaudeRateLimitNotice(
+  info: Record<string, unknown> | undefined,
+): Record<string, unknown> | null {
+  if (!info) return null
+  const status = asString(info.status)
+  if (status !== 'rejected' && status !== 'allowed_warning') return null
+  const limitType = asString(info.rateLimitType)
+  const label = (limitType && CLAUDE_RATE_LIMIT_LABELS[limitType]) ?? limitType ?? 'Claude usage'
+  const rawReset = typeof info.resetsAt === 'number' && Number.isFinite(info.resetsAt) && info.resetsAt > 0
+    ? info.resetsAt
+    : undefined
+  const resetsAtMs = rawReset ? (rawReset > 1e12 ? rawReset : Math.round(rawReset * 1000)) : undefined
+  const message =
+    status === 'rejected'
+      ? `Claude ${label} reached.`
+      : `Claude ${label} is nearing its limit.`
+  return {
+    sessionUpdate: 'provider_notice',
+    kind: 'quota',
+    message,
+    ...(resetsAtMs ? { resetsAt: resetsAtMs } : {}),
+  }
 }
 
 export function buildClaudeConfigOptions(
@@ -195,7 +289,9 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
       let activeSessionId = `claude-${randomUUID()}`
       let currentModel: string | undefined
       let currentEffort: string | undefined
+      let currentMode = 'default'
       let supportedModels: AcpConfigOptionValue[] = []
+      let initCommands: Array<{ name: string; description?: string }> = []
       let claudeVersion: string | undefined
       let activeTurn: ActiveTurnState | null = null
       let closed = false
@@ -440,16 +536,28 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
 
         activeTurn?.activity?.touch()
 
+        if (type === 'rate_limit_event') {
+          const notice = formatClaudeRateLimitNotice(asRecord(frame.rate_limit_info))
+          if (notice) emitUpdate(sessionId, notice)
+          return
+        }
+
         if (type === 'system') {
           if (frame.subtype === 'init') {
             const model = asString(frame.model)
             if (model) currentModel = model
             const ver = asString(frame.claude_code_version)
             if (ver) claudeVersion = ver
+            const mode = asString(frame.permissionMode)
+            if (mode && mode !== currentMode) {
+              currentMode = mode
+              emitUpdate(sessionId, {
+                sessionUpdate: 'current_mode_update',
+                currentModeId: mode,
+              })
+            }
             if (Array.isArray(frame.slash_commands) && frame.slash_commands.length > 0) {
-              const availableCommands = frame.slash_commands
-                .filter((cmd): cmd is string => typeof cmd === 'string' && cmd.trim().length > 0)
-                .map((name) => ({ name }))
+              const availableCommands = parseClaudeCommands(frame.slash_commands)
               if (availableCommands.length > 0) {
                 emitUpdate(sessionId, {
                   sessionUpdate: 'available_commands_update',
@@ -817,8 +925,11 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
               options?.timeoutMs ?? ACP_SDK_REQUEST_TIMEOUT_MS,
             )
             supportedModels = parseClaudeModels(initRes.models)
+            initCommands = parseClaudeCommands(initRes.commands)
             const initModel = asString(initRes.model)
             if (initModel) currentModel = initModel
+            const initMode = asString(initRes.permissionMode)
+            if (initMode) currentMode = initMode
             const response: AgentInitializeResponse = {
               protocolVersion: 1,
               authMethods: [],
@@ -884,10 +995,34 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
                 Math.min(options?.timeoutMs ?? 15_000, 15_000),
               ).catch(() => undefined)
             }
+            if (initCommands.length > 0) {
+              emitUpdate(activeSessionId, {
+                sessionUpdate: 'available_commands_update',
+                availableCommands: initCommands,
+              })
+            }
             return {
               sessionId: activeSessionId,
+              modes: buildClaudeModes(currentMode),
               configOptions: buildClaudeConfigOptions(supportedModels, currentModel, currentEffort),
             } as T
+          }
+
+          if (method === 'session/set_mode') {
+            const modeId = asString(rec.modeId)
+            if (!modeId) {
+              throw new Error('session/set_mode requires modeId')
+            }
+            await sendControlRequest(
+              { subtype: 'set_permission_mode', mode: modeId },
+              options?.timeoutMs ?? ACP_SDK_REQUEST_TIMEOUT_MS,
+            )
+            currentMode = modeId
+            emitUpdate(asString(rec.sessionId) ?? activeSessionId, {
+              sessionUpdate: 'current_mode_update',
+              currentModeId: modeId,
+            })
+            return {} as T
           }
 
           if (method === 'session/set_config_option') {
@@ -947,6 +1082,7 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
             activeSessionId = forkedId
             return {
               sessionId: forkedId,
+              modes: buildClaudeModes(currentMode),
               configOptions: buildClaudeConfigOptions(supportedModels, currentModel, currentEffort),
             } as T
           }

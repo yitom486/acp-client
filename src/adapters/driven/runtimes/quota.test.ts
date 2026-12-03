@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { AcpClient } from '../../driving/sdk/acp-client'
+import { probeCodexQuota } from './codex/quota'
 import {
   agyRuntimePlugin,
   antigravityCliRuntimePlugin,
@@ -10,6 +11,40 @@ import {
 } from './index'
 
 describe('runtimes quota probes', () => {
+  it('probeCodexQuota preserves full ISO resetsAt timestamps for 5h and weekly windows', async () => {
+    const primaryResetSec = Math.floor(Date.parse('2026-12-03T18:30:00.000Z') / 1000)
+    const weeklyResetSec = Math.floor(Date.parse('2026-12-07T03:15:00.000Z') / 1000)
+    const quota = await probeCodexQuota({
+      runtimeId: 'codex-native',
+      requestAgent: async <T>(method: string): Promise<T> => {
+        if (method === 'account/read') {
+          return { account: { email: 'dev@example.com', planType: 'pro', type: 'chatgpt' } } as T
+        }
+        if (method === 'account/rateLimits/read') {
+          return {
+            rateLimits: {
+              primary: { usedPercent: 18, windowDurationMins: 300, resetsAt: primaryResetSec },
+              secondary: { usedPercent: 62, windowDurationMins: 10080, resetsAt: weeklyResetSec },
+            },
+          } as T
+        }
+        return {} as T
+      },
+    })
+    expect(quota).toMatchObject({
+      runtimeId: 'codex-native',
+      status: 'ok',
+      account: { email: 'dev@example.com', plan: 'ChatGPT pro' },
+      primaryWindow: {
+        percentLeft: 82,
+        resetsAt: '2026-12-03T18:30:00.000Z',
+      },
+      secondaryWindow: {
+        percentLeft: 38,
+        resetsAt: '2026-12-07T03:15:00.000Z',
+      },
+    })
+  })
   it('codexRuntimePlugin provides probeQuota and returns structured quota', async () => {
     expect(typeof codexRuntimePlugin.quota?.probeQuota).toBe('function')
     const quota = await codexRuntimePlugin.quota!.probeQuota()

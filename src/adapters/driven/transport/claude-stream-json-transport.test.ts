@@ -14,6 +14,7 @@ const MOCK_CLAUDE_STREAM_JSON = `
 const readline = require('node:readline');
 const emit = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n');
 let currentModel = 'claude-sonnet-4-5';
+let currentMode = 'default';
 let waitingApproval = null;
 
 // Noisy non-JSON line should be diverted cleanly by NdjsonGuardTransform.
@@ -34,6 +35,8 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
           response: {
             version: '2.1.280',
             model: currentModel,
+            permissionMode: currentMode,
+            commands: [{ name: 'compact', description: 'Compact context' }],
             models: [
               { value: 'claude-sonnet-4-5', displayName: 'Claude Sonnet 4.5' },
               { value: 'claude-opus-4-6', displayName: 'Claude Opus 4.6' },
@@ -51,13 +54,21 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       });
       return;
     }
+    if (subtype === 'set_permission_mode') {
+      currentMode = frame.request.mode;
+      emit({
+        type: 'control_response',
+        response: { subtype: 'success', request_id: frame.request_id, response: { mode: currentMode } },
+      });
+      return;
+    }
     if (subtype === 'mcp_status') {
       emit({
         type: 'control_response',
         response: {
           subtype: 'success',
           request_id: frame.request_id,
-          response: { servers: [{ name: 'local', status: 'connected' }], model: currentModel },
+          response: { servers: [{ name: 'local', status: 'connected' }], model: currentModel, mode: currentMode },
         },
       });
       return;
@@ -80,9 +91,19 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       slash_commands: ['compact', 'review'],
     });
     emit({
+      type: 'rate_limit_event',
+      session_id: sid,
+      rate_limit_info: { status: 'allowed_warning', rateLimitType: 'five_hour', resetsAt: 1796340000 },
+    });
+    emit({
       type: 'stream_event',
       session_id: sid,
       event: { type: 'content_block_delta', delta: { type: 'thinking_delta', thinking: 'Reasoning...' } },
+    });
+    emit({
+      type: 'rate_limit_event',
+      session_id: sid,
+      rate_limit_info: { status: 'allowed_warning', rateLimitType: 'five_hour', resetsAt: 1796340000 },
     });
     emit({
       type: 'stream_event',
@@ -162,6 +183,29 @@ describe('ClaudeStreamJsonTransport & claudeNativeRuntimePlugin (real stdio end-
       expect(opened.ok).toBe(true)
       if (!opened.ok) return
       const sessionId = opened.value.sessionId
+      expect(opened.value.modes).toMatchObject({
+        currentModeId: 'default',
+        availableModes: expect.arrayContaining([
+          expect.objectContaining({ id: 'default' }),
+          expect.objectContaining({ id: 'acceptEdits' }),
+          expect.objectContaining({ id: 'plan' }),
+          expect.objectContaining({ id: 'bypassPermissions' }),
+        ]),
+      })
+      // Commands from initialize response are available before the first prompt.
+      expect(client.getAvailableCommands(sessionId)?.map((c) => c.name)).toEqual(['compact'])
+
+      const modeRes = await client.setSessionMode(sessionId, 'plan')
+      expect(modeRes.ok).toBe(true)
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'update',
+          updateType: 'current_mode_update',
+          raw: expect.objectContaining({
+            update: expect.objectContaining({ sessionUpdate: 'current_mode_update', currentModeId: 'plan' }),
+          }),
+        }),
+      )
 
       const switched = await client.setSessionConfigOption(sessionId, 'model', 'claude-opus-4-6')
       expect(switched.ok).toBe(true)
@@ -192,6 +236,14 @@ describe('ClaudeStreamJsonTransport & claudeNativeRuntimePlugin (real stdio end-
       expect(events).toContainEqual(
         expect.objectContaining({ type: 'message_delta', role: 'agent', text: 'Done via native Claude!' }),
       )
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'provider_notice',
+          kind: 'quota',
+          message: 'Claude 5h limit is nearing its limit.',
+          resetsAt: 1796340000000,
+        }),
+      )
       expect(client.getAvailableCommands(sessionId)?.map((c) => c.name)).toEqual(['compact', 'review'])
 
       // Native control request passthrough (`control/<subtype>`).
@@ -201,6 +253,7 @@ describe('ClaudeStreamJsonTransport & claudeNativeRuntimePlugin (real stdio end-
         expect(mcpStatus.value).toEqual({
           servers: [{ name: 'local', status: 'connected' }],
           model: 'claude-opus-4-6',
+          mode: 'plan',
         })
       }
     } finally {

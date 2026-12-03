@@ -7,8 +7,8 @@ import {
   type AgentRpcEndpoint, type AgentTransportPort, type LaunchAgentProcessRequest,
 } from '../../../ports'
 import {
-  buildClaudeConfigOptions, CLAUDE_EFFORT_THINKING_TOKENS, mapClaudeResultStopReason,
-  parseClaudeModels, translateMcpServersToClaudeMap, translatePromptToClaudeContent,
+  buildClaudeConfigOptions, buildClaudeModes, CLAUDE_EFFORT_THINKING_TOKENS, formatClaudeRateLimitNotice,
+  mapClaudeResultStopReason, parseClaudeModels, translateMcpServersToClaudeMap, translatePromptToClaudeContent,
 } from './claude-stream-json-transport'
 import { listClaudeDiskSessions, readClaudeTranscriptMessages, resolveClaudeTranscriptFilePath } from './claude-transcript-store'
 import { JsonRpcResponseError } from './ndjson-jsonrpc-peer'
@@ -93,6 +93,7 @@ interface ClaudeSession {
   models: AcpConfigOptionValue[]
   model?: string
   effort?: string
+  mode: string
   turn?: ClaudeTurn
   opening: Promise<void>
   nativeOptions: RecordValue
@@ -227,6 +228,9 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
             turn?.streamed.delete(streamKey('agent'))
             turn?.streamed.delete(streamKey('thought'))
           }
+        } else if (frame.type === 'rate_limit_event') {
+          const notice = formatClaudeRateLimitNotice(record(frame.rate_limit_info))
+          if (notice) update(sessionId, notice, replay)
         } else if (frame.type === 'system' && typeof frame.task_id === 'string') {
           const state = frame.subtype === 'task_notification' ? frame.status : 'working'
           update(sessionId, { sessionUpdate: 'subagent_update', agentId: frame.task_id, state,
@@ -459,12 +463,14 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
           throw error
         }
         const session: ClaudeSession = { cwd, input, query, abort, models: [], opening: Promise.resolve(),
-          model: string(nativeOptions.model), nativeOptions }
+          model: string(nativeOptions.model), mode: 'default', nativeOptions }
         sessions.set(id, session)
         session.opening = awaitOperation(Promise.resolve().then(() => query.initializationResult()),
           'claude/initialize_session', timeoutMs, signal)
           .then(async (init) => {
             session.models = parseClaudeModels(init.models)
+            const initMode = string(init.permissionMode)
+            if (initMode) session.mode = initMode
             if (mcpServers?.length) {
               await awaitOperation(applySessionMcp(session, mcpServers, signal), 'claude/mcp/set', timeoutMs, signal)
             }
@@ -488,7 +494,11 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
         try {
           await session.opening
           if (mode === 'load') await replaySession(api, id, sessionLookup, signal, timeoutMs)
-          return { sessionId: id, configOptions: buildClaudeConfigOptions(session.models, session.model, session.effort) }
+          return {
+            sessionId: id,
+            modes: buildClaudeModes(session.mode),
+            configOptions: buildClaudeConfigOptions(session.models, session.model, session.effort),
+          }
         } catch (error) {
         closeSession(id)
           throw error
@@ -585,9 +595,13 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
             if (!result.canRewind && params.dryRun !== true) throw new JsonRpcResponseError(-32000, result.error ?? 'Claude could not rewind these files')
             return result
           }
-          case 'session/set_mode':
-            await query.setPermissionMode(requiredString(params.modeId, 'modeId'))
+          case 'session/set_mode': {
+            const modeId = requiredString(params.modeId, 'modeId')
+            await query.setPermissionMode(modeId)
+            session.mode = modeId
+            update(id, { sessionUpdate: 'current_mode_update', currentModeId: modeId })
             return {}
+          }
           case 'session/set_config_option': {
             const value = requiredString(params.value, 'value')
             if (params.configId === 'model') {

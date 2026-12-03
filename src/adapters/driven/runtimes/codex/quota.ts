@@ -147,16 +147,13 @@ async function queryCodexAppServer(timeoutMs = 10000): Promise<CodexAppServerRes
   })
 }
 
-function formatEpochTime(epochSeconds?: number): string | undefined {
-  if (!epochSeconds) return undefined
-  try {
-    const d = new Date(epochSeconds * 1000)
-    const hours = String(d.getHours()).padStart(2, '0')
-    const mins = String(d.getMinutes()).padStart(2, '0')
-    return `${hours}:${mins}`
-  } catch {
+function formatEpochIso(epochSeconds?: number): string | undefined {
+  if (typeof epochSeconds !== 'number' || !Number.isFinite(epochSeconds) || epochSeconds <= 0) {
     return undefined
   }
+  const ms = epochSeconds > 1e12 ? epochSeconds : epochSeconds * 1000
+  const d = new Date(ms)
+  return Number.isNaN(d.getTime()) ? undefined : d.toISOString()
 }
 
 async function queryLiveCodexRpc(
@@ -256,7 +253,7 @@ export async function probeCodexQuota(
         percentLeft: Math.max(0, Math.min(100, Math.round(100 - used))),
         usedPercent: used,
         windowDurationMins: rl.primary.windowDurationMins || 300,
-        resetsAt: formatEpochTime(rl.primary.resetsAt) || (rl.primary.resetsAt ? String(rl.primary.resetsAt) : undefined),
+        resetsAt: formatEpochIso(rl.primary.resetsAt),
       }
     }
     if (rl.secondary) {
@@ -266,7 +263,7 @@ export async function probeCodexQuota(
         percentLeft: Math.max(0, Math.min(100, Math.round(100 - used))),
         usedPercent: used,
         windowDurationMins: rl.secondary.windowDurationMins || 10080,
-        resetsAt: formatEpochTime(rl.secondary.resetsAt) || (rl.secondary.resetsAt ? String(rl.secondary.resetsAt) : undefined),
+        resetsAt: formatEpochIso(rl.secondary.resetsAt),
       }
     }
     if (rl.credits) {

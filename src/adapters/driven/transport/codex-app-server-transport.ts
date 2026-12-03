@@ -1,5 +1,5 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
-import type { AcpConfigOption, AcpConfigOptionValue } from '../../../domain/contracts'
+import type { AcpConfigOption, AcpConfigOptionValue, AcpSessionModes } from '../../../domain/contracts'
 import {
   ACP_SDK_REQUEST_TIMEOUT_MS,
   SdkRequestTimeoutError,
@@ -45,11 +45,115 @@ function legacyHistory(error: unknown): boolean {
   )
 }
 
+const CODEX_DEFAULT_SERVICE_TIER = 'default'
+
+type CodexPermissionModeId = 'read-only' | 'auto' | 'full-access'
+type CodexCollaborationModeId = 'default' | 'plan'
+
+const CODEX_PERMISSION_MODES: ReadonlyArray<{
+  id: CodexPermissionModeId
+  name: string
+  description: string
+}> = [
+  {
+    id: 'read-only',
+    name: 'Read Only',
+    description: 'Read-only sandbox; asks before commands or edits',
+  },
+  {
+    id: 'auto',
+    name: 'Auto',
+    description: 'Workspace write sandbox with approval prompts as needed',
+  },
+  {
+    id: 'full-access',
+    name: 'Full Access',
+    description: 'Full host access without approval prompts',
+  },
+]
+
+const CODEX_COLLABORATION_MODES: ReadonlyArray<{
+  value: CodexCollaborationModeId
+  name: string
+  description: string
+}> = [
+  {
+    value: 'default',
+    name: 'Code',
+    description: 'Standard execution mode',
+  },
+  {
+    value: 'plan',
+    name: 'Plan',
+    description: 'Draft a step-by-step plan before making changes',
+  },
+]
+
+interface CodexServiceTierEntry {
+  id: string
+  name: string
+  description?: string
+}
+
 interface CodexModelEntry {
   id: string
   name: string
   efforts: string[]
+  defaultEffort?: string
+  serviceTiers?: CodexServiceTierEntry[]
   isDefault?: boolean
+}
+
+interface CodexSessionState {
+  cwd?: string
+  model?: string
+  effort?: string
+  serviceTier?: string
+  serviceTierExplicit?: boolean
+  reportedServiceTier?: string
+  permissionMode: CodexPermissionModeId
+  permissionModeExplicit?: boolean
+  collaborationMode: CodexCollaborationModeId
+  collaborationModeExplicit?: boolean
+}
+
+function isCodexPermissionMode(value: unknown): value is CodexPermissionModeId {
+  return value === 'read-only' || value === 'auto' || value === 'full-access'
+}
+
+function isFastServiceTier(tier: Pick<CodexServiceTierEntry, 'id' | 'name'>): boolean {
+  const id = tier.id.toLowerCase()
+  const name = tier.name.toLowerCase()
+  return name === 'fast' || id === 'fast' || id === 'priority'
+}
+
+function findFastServiceTier(model: CodexModelEntry | undefined): CodexServiceTierEntry | undefined {
+  return model?.serviceTiers?.find(isFastServiceTier)
+}
+
+function parseCodexServiceTiers(rec: Record<string, unknown>): CodexServiceTierEntry[] | undefined {
+  if (Array.isArray(rec.serviceTiers) && rec.serviceTiers.length > 0) {
+    const out: CodexServiceTierEntry[] = []
+    for (const entry of rec.serviceTiers) {
+      const tier = asRecord(entry)
+      const id = asString(tier?.id)
+      const name = asString(tier?.name)
+      const description = asString(tier?.description)
+      if (!id || !name || id === CODEX_DEFAULT_SERVICE_TIER) continue
+      out.push({ id, name, ...(description ? { description } : {}) })
+    }
+    return out
+  }
+  if (Array.isArray(rec.additionalSpeedTiers) && rec.additionalSpeedTiers.length > 0) {
+    const out: CodexServiceTierEntry[] = []
+    for (const entry of rec.additionalSpeedTiers) {
+      const id = asString(entry)
+      if (!id || id === CODEX_DEFAULT_SERVICE_TIER) continue
+      out.push({ id, name: id.toLowerCase() === 'fast' ? 'Fast' : id })
+    }
+    return out
+  }
+  return Array.isArray(rec.serviceTiers) || Array.isArray(rec.additionalSpeedTiers) ? [] : undefined
 }
 
 function parseCodexModelList(result: unknown): CodexModelEntry[] {
@@ -72,19 +176,95 @@ function parseCodexModelList(result: unknown): CodexModelEntry[] {
         return asString(eRec?.reasoningEffort) ?? asString(eRec?.value)
       })
       .filter((v): v is string => Boolean(v))
-    models.push({ id, name, efforts, isDefault: rec.isDefault === true })
+    const defaultEffort = asString(rec.defaultReasoningEffort)
+    const serviceTiers = parseCodexServiceTiers(rec)
+    models.push({
+      id,
+      name,
+      efforts,
+      ...(defaultEffort ? { defaultEffort } : {}),
+      ...(serviceTiers !== undefined ? { serviceTiers } : {}),
+      isDefault: rec.isDefault === true,
+    })
   }
   return models
 }
 
+function inferCodexPermissionMode(source: Record<string, unknown> | undefined): CodexPermissionModeId {
+  if (!source) return 'auto'
+  const approvalPolicy = asString(source.approvalPolicy)
+  const sandbox = asRecord(source.sandboxPolicy) ?? asRecord(source.sandbox)
+  const sandboxType = asString(sandbox?.type) ?? asString(source.sandbox)
+  if (
+    approvalPolicy === 'never' &&
+    (sandboxType === 'dangerFullAccess' || sandboxType === 'danger-full-access')
+  ) {
+    return 'full-access'
+  }
+  if (sandboxType === 'readOnly' || sandboxType === 'read-only') {
+    return 'read-only'
+  }
+  return 'auto'
+}
+
+function resolveCodexTurnPermission(
+  mode: CodexPermissionModeId,
+  cwd?: string,
+): Record<string, unknown> {
+  if (mode === 'full-access') {
+    return {
+      approvalPolicy: 'never',
+      sandboxPolicy: { type: 'dangerFullAccess' },
+    }
+  }
+  if (mode === 'read-only') {
+    return {
+      approvalPolicy: 'on-request',
+      sandboxPolicy: { type: 'readOnly' },
+    }
+  }
+  return {
+    approvalPolicy: 'on-request',
+    sandboxPolicy: {
+      type: 'workspaceWrite',
+      ...(cwd ? { writableRoots: [cwd] } : {}),
+      networkAccess: false,
+    },
+  }
+}
+
+function buildCodexModes(currentModeId: CodexPermissionModeId): AcpSessionModes {
+  return {
+    currentModeId,
+    availableModes: CODEX_PERMISSION_MODES.map((m) => ({
+      id: m.id,
+      name: m.name,
+      description: m.description,
+    })),
+  }
+}
+
+function resolveEffectiveServiceTier(
+  state: CodexSessionState | undefined,
+  activeEntry: CodexModelEntry | undefined,
+): string {
+  const tier = state?.serviceTier
+  if (!tier || tier === CODEX_DEFAULT_SERVICE_TIER) return CODEX_DEFAULT_SERVICE_TIER
+  if (activeEntry?.serviceTiers) {
+    if (activeEntry.serviceTiers.some((t) => t.id === tier)) return tier
+    if (tier === state?.reportedServiceTier) return tier
+    return CODEX_DEFAULT_SERVICE_TIER
+  }
+  return tier
+}
+
 function buildCodexConfigOptions(
   models: readonly CodexModelEntry[],
-  currentModel?: string,
-  currentEffort?: string,
+  state?: CodexSessionState,
 ): AcpConfigOption[] {
   const out: AcpConfigOption[] = []
   const resolvedModel =
-    currentModel ??
+    state?.model ??
     models.find((m) => m.isDefault)?.id ??
     models[0]?.id
 
@@ -102,18 +282,74 @@ function buildCodexConfigOptions(
 
   const activeEntry = models.find((m) => m.id === resolvedModel)
   const efforts = activeEntry?.efforts ?? []
-  if (efforts.length > 0 || currentEffort) {
+  const resolvedEffort =
+    state?.effort && (efforts.length === 0 || efforts.includes(state.effort))
+      ? state.effort
+      : activeEntry?.defaultEffort ?? state?.effort
+  if (efforts.length > 0 || resolvedEffort) {
     out.push({
       configId: 'effort',
       name: 'Reasoning effort',
       category: 'thought_level',
       type: 'select',
-      ...(currentEffort ? { currentValue: currentEffort } : {}),
+      ...(resolvedEffort ? { currentValue: resolvedEffort } : {}),
       ...(efforts.length > 0
         ? { options: efforts.map((e) => ({ value: e, name: e })) }
         : {}),
     })
   }
+
+  const tiers = activeEntry?.serviceTiers ?? []
+  const resolvedTier = resolveEffectiveServiceTier(state, activeEntry)
+  const fastTier = findFastServiceTier(activeEntry)
+  const nonFastTiers = tiers.filter((t) => !isFastServiceTier(t))
+  if (tiers.length > 0) {
+    if (fastTier && nonFastTiers.length === 0) {
+      out.push({
+        configId: 'fast',
+        name: 'Fast',
+        ...(fastTier.description ? { description: fastTier.description } : {}),
+        type: 'boolean',
+        currentValue: resolvedTier === fastTier.id,
+      })
+    } else {
+      const options: AcpConfigOptionValue[] = [
+        { value: CODEX_DEFAULT_SERVICE_TIER, name: 'Standard' },
+        ...tiers.map((t) => ({
+          value: t.id,
+          name: t.name,
+          ...(t.description ? { description: t.description } : {}),
+        })),
+      ]
+      if (
+        resolvedTier !== CODEX_DEFAULT_SERVICE_TIER &&
+        !options.some((o) => o.value === resolvedTier)
+      ) {
+        options.push({ value: resolvedTier, name: resolvedTier })
+      }
+      out.push({
+        configId: 'service_tier',
+        name: 'Speed',
+        category: 'other',
+        type: 'select',
+        currentValue: resolvedTier,
+        options,
+      })
+    }
+  }
+
+  out.push({
+    configId: 'collaboration_mode',
+    name: 'Collaboration',
+    category: 'other',
+    type: 'select',
+    currentValue: state?.collaborationMode ?? 'default',
+    options: CODEX_COLLABORATION_MODES.map((m) => ({
+      value: m.value,
+      name: m.name,
+      description: m.description,
+    })),
+  })
 
   return out
 }
@@ -214,7 +450,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
       }
 
       let cachedModels: CodexModelEntry[] = []
-      const sessionOptions = new Map<string, { model?: string; effort?: string }>()
+      const sessionOptions = new Map<string, CodexSessionState>()
       const activeTurns = new Map<string, ActiveTurnWaiter>()
 
       const interruptTurn = async (active: ActiveTurnWaiter): Promise<void> => {
@@ -749,10 +985,23 @@ export function createCodexAppServerTransport(): AgentTransportPort {
         }
         const model = asString(res?.model)
         const effort = asString(res?.reasoningEffort) ?? asString(res?.effort)
-        sessionOptions.set(threadId, { model, effort })
+        const reportedServiceTier = asString(res?.serviceTier) ?? asString(nativeOptions.serviceTier)
+        const permissionMode = inferCodexPermissionMode(res) !== 'auto'
+          ? inferCodexPermissionMode(res)
+          : inferCodexPermissionMode(nativeOptions)
+        const state: CodexSessionState = {
+          cwd,
+          ...(model ? { model } : {}),
+          ...(effort ? { effort } : {}),
+          ...(reportedServiceTier ? { serviceTier: reportedServiceTier, reportedServiceTier } : {}),
+          permissionMode,
+          collaborationMode: 'default',
+        }
+        sessionOptions.set(threadId, state)
         return {
           sessionId: threadId,
-          configOptions: buildCodexConfigOptions(cachedModels, model, effort),
+          modes: buildCodexModes(state.permissionMode),
+          configOptions: buildCodexConfigOptions(cachedModels, state),
         }
       }
 
@@ -909,12 +1158,37 @@ export function createCodexAppServerTransport(): AgentTransportPort {
         })
 
         const starting = activeTurns.get(threadId)!
-        void peer.request('turn/start', {
+        const resolvedModel =
+          opts?.model ??
+          cachedModels.find((m) => m.isDefault)?.id ??
+          cachedModels[0]?.id
+        const activeModelEntry = cachedModels.find((m) => m.id === resolvedModel)
+        const effectiveServiceTier = opts?.serviceTierExplicit
+          ? resolveEffectiveServiceTier(opts, activeModelEntry)
+          : undefined
+        const turnPayload: Record<string, unknown> = {
           threadId,
           input,
           ...(opts?.model ? { model: opts.model } : {}),
           ...(opts?.effort ? { effort: opts.effort } : {}),
-        }, { timeoutMs: ACP_SDK_REQUEST_TIMEOUT_MS }).then((response) => {
+          ...(effectiveServiceTier ? { serviceTier: effectiveServiceTier } : {}),
+          ...(opts?.permissionModeExplicit
+            ? resolveCodexTurnPermission(opts.permissionMode, opts.cwd)
+            : {}),
+          ...(opts?.collaborationModeExplicit || opts?.collaborationMode === 'plan'
+            ? {
+                collaborationMode: {
+                  mode: opts.collaborationMode,
+                  settings: {
+                    ...(resolvedModel ? { model: resolvedModel } : {}),
+                    reasoning_effort: opts.effort ?? null,
+                    developer_instructions: null,
+                  },
+                },
+              }
+            : {}),
+        }
+        void peer.request('turn/start', turnPayload, { timeoutMs: ACP_SDK_REQUEST_TIMEOUT_MS }).then((response) => {
           const turnId = asString(asRecord(asRecord(response)?.turn)?.id)
           if (activeTurns.get(threadId) === starting && turnId) {
             starting.turnId = turnId
@@ -1001,10 +1275,24 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             const prevOpts = sessionOptions.get(threadId)
             const model = asString(forked?.model) ?? prevOpts?.model
             const effort = asString(forked?.reasoningEffort) ?? asString(forked?.effort) ?? prevOpts?.effort
-            sessionOptions.set(forkedId, { model, effort })
+            const serviceTier = asString(forked?.serviceTier) ?? prevOpts?.serviceTier
+            const nextState: CodexSessionState = {
+              cwd: asString(rec.cwd) ?? prevOpts?.cwd,
+              ...(model ? { model } : {}),
+              ...(effort ? { effort } : {}),
+              ...(serviceTier ? { serviceTier } : {}),
+              ...(prevOpts?.serviceTierExplicit ? { serviceTierExplicit: true } : {}),
+              ...(prevOpts?.reportedServiceTier ? { reportedServiceTier: prevOpts.reportedServiceTier } : {}),
+              permissionMode: prevOpts?.permissionMode ?? 'auto',
+              ...(prevOpts?.permissionModeExplicit ? { permissionModeExplicit: true } : {}),
+              collaborationMode: prevOpts?.collaborationMode ?? 'default',
+              ...(prevOpts?.collaborationModeExplicit ? { collaborationModeExplicit: true } : {}),
+            }
+            sessionOptions.set(forkedId, nextState)
             return {
               sessionId: forkedId,
-              configOptions: buildCodexConfigOptions(cachedModels, model, effort),
+              modes: buildCodexModes(nextState.permissionMode),
+              configOptions: buildCodexConfigOptions(cachedModels, nextState),
             } as T
           }
           if (method === 'session/rewind') {
@@ -1075,20 +1363,93 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             }
             return {} as T
           }
+          if (method === 'session/set_mode') {
+            const threadId = asString(rec.sessionId)
+            const modeId = asString(rec.modeId)
+            if (!threadId || !modeId) {
+              throw new JsonRpcResponseError(-32602, 'session/set_mode requires sessionId and modeId')
+            }
+            if (!isCodexPermissionMode(modeId)) {
+              throw new JsonRpcResponseError(-32602, `Unsupported Codex mode: ${modeId}`)
+            }
+            const prev = sessionOptions.get(threadId) ?? {
+              permissionMode: 'auto' as CodexPermissionModeId,
+              collaborationMode: 'default' as CodexCollaborationModeId,
+            }
+            sessionOptions.set(threadId, {
+              ...prev,
+              permissionMode: modeId,
+              permissionModeExplicit: true,
+            })
+            emitUpdate(threadId, { sessionUpdate: 'current_mode_update', currentModeId: modeId })
+            return {} as T
+          }
           if (method === 'session/set_config_option') {
             const threadId = asString(rec.sessionId)
             const configId = asString(rec.configId)
-            const value = typeof rec.value === 'string' ? rec.value : undefined
-            if (threadId && configId && value) {
-              const prev = sessionOptions.get(threadId) ?? {}
-              const next =
-                configId === 'model'
-                  ? { ...prev, model: value }
-                  : configId === 'effort'
-                    ? { ...prev, effort: value }
-                    : prev
+            const rawValue = rec.value
+            const strValue = typeof rawValue === 'string' ? rawValue : undefined
+            const boolValue =
+              typeof rawValue === 'boolean'
+                ? rawValue
+                : strValue === 'true'
+                  ? true
+                  : strValue === 'false'
+                    ? false
+                    : undefined
+            if (threadId && configId && (strValue !== undefined || boolValue !== undefined)) {
+              const prev: CodexSessionState = sessionOptions.get(threadId) ?? {
+                permissionMode: 'auto',
+                collaborationMode: 'default',
+              }
+              let next: CodexSessionState = prev
+              if (configId === 'model' && strValue) {
+                const targetModel = cachedModels.find((m) => m.id === strValue)
+                let nextEffort = prev.effort
+                if (targetModel && targetModel.efforts.length > 0 && (!nextEffort || !targetModel.efforts.includes(nextEffort))) {
+                  nextEffort = targetModel.defaultEffort ?? targetModel.efforts[0]
+                }
+                let nextServiceTier = prev.serviceTier
+                if (nextServiceTier && nextServiceTier !== CODEX_DEFAULT_SERVICE_TIER && targetModel?.serviceTiers) {
+                  if (!targetModel.serviceTiers.some((t) => t.id === nextServiceTier)) {
+                    const targetFast = findFastServiceTier(targetModel)
+                    const wasFast = nextServiceTier.toLowerCase() === 'fast' || nextServiceTier.toLowerCase() === 'priority'
+                    nextServiceTier = wasFast && targetFast ? targetFast.id : CODEX_DEFAULT_SERVICE_TIER
+                  }
+                }
+                next = {
+                  ...prev,
+                  model: strValue,
+                  ...(nextEffort !== undefined ? { effort: nextEffort } : {}),
+                  ...(nextServiceTier !== undefined ? { serviceTier: nextServiceTier } : {}),
+                }
+              } else if (configId === 'effort' && strValue) {
+                next = { ...prev, effort: strValue }
+              } else if (configId === 'fast' && boolValue !== undefined) {
+                const activeModel = cachedModels.find(
+                  (m) => m.id === (prev.model ?? cachedModels.find((entry) => entry.isDefault)?.id ?? cachedModels[0]?.id),
+                )
+                const fastTierId = findFastServiceTier(activeModel)?.id ?? 'fast'
+                next = {
+                  ...prev,
+                  serviceTier: boolValue ? fastTierId : CODEX_DEFAULT_SERVICE_TIER,
+                  serviceTierExplicit: true,
+                }
+              } else if (configId === 'service_tier' && strValue) {
+                next = {
+                  ...prev,
+                  serviceTier: strValue,
+                  serviceTierExplicit: true,
+                }
+              } else if (configId === 'collaboration_mode' && (strValue === 'default' || strValue === 'plan')) {
+                next = {
+                  ...prev,
+                  collaborationMode: strValue,
+                  collaborationModeExplicit: true,
+                }
+              }
               sessionOptions.set(threadId, next)
-              const configOptions = buildCodexConfigOptions(cachedModels, next.model, next.effort)
+              const configOptions = buildCodexConfigOptions(cachedModels, next)
               emitUpdate(threadId, { sessionUpdate: 'config_option_update', configOptions })
               return { configOptions } as T
             }

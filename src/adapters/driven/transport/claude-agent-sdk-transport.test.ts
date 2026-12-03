@@ -69,6 +69,20 @@ describe('optional Claude Agent SDK runtime', () => {
       const mcpServers = [{ name: 'fixture', command: 'node', args: ['mcp.js'] }]
       const opened = await client.createSession({ mcpServers })
       if (!opened.ok) throw new Error(opened.error.message)
+      expect(opened.value.modes).toMatchObject({
+        currentModeId: 'default',
+        availableModes: expect.arrayContaining([
+          expect.objectContaining({ id: 'plan' }),
+          expect.objectContaining({ id: 'acceptEdits' }),
+        ]),
+      })
+      expect((await client.setSessionMode(opened.value.sessionId, 'acceptEdits')).ok).toBe(true)
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'update',
+          updateType: 'current_mode_update',
+        }),
+      )
       const original = opened.value
       expect(await client.createSession({
         resumeSessionId: original.sessionId, restorePolicy: 'restore-only', mcpServers,

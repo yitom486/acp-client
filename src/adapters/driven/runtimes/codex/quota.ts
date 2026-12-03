@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import readline from 'node:readline'
 import type { AcpAgentQuota, AcpQuotaLimitWindow } from '../../../../domain/contracts'
+import type { RuntimeQuotaProbeOptions } from '../../../../ports'
 import { resolveCodexHome } from './codex-auth-preflight'
 
 function decodeJwtPayload(token: string): Record<string, unknown> | null {
@@ -158,7 +159,32 @@ function formatEpochTime(epochSeconds?: number): string | undefined {
   }
 }
 
-export async function probeCodexQuota(options?: { sessionId?: string }): Promise<AcpAgentQuota | null> {
+async function queryLiveCodexRpc(
+  requestAgent: NonNullable<RuntimeQuotaProbeOptions['requestAgent']>,
+): Promise<CodexAppServerResult | null> {
+  try {
+    const [acc, limits] = await Promise.all([
+      requestAgent<{ account?: CodexAppServerResult['account'] }>('account/read', {
+        refreshToken: false,
+      }).catch(() => null),
+      requestAgent<{ rateLimits?: CodexAppServerResult['rateLimits'] }>(
+        'account/rateLimits/read',
+        {},
+      ).catch(() => null),
+    ])
+    const result: CodexAppServerResult = {}
+    if (acc?.account) result.account = acc.account
+    if (limits?.rateLimits) result.rateLimits = limits.rateLimits
+    return Object.keys(result).length > 0 ? result : null
+  } catch {
+    return null
+  }
+}
+
+export async function probeCodexQuota(
+  options?: RuntimeQuotaProbeOptions & { runtimeId?: string },
+): Promise<AcpAgentQuota | null> {
+  const runtimeId = options?.runtimeId ?? 'codex-acp'
   const codexHome = resolveCodexHome()
   const authPath = join(codexHome, 'auth.json')
 
@@ -197,8 +223,10 @@ export async function probeCodexQuota(options?: { sessionId?: string }): Promise
     accountPlan = 'API Key (Env)'
   }
 
-  // 2. 原生动态 JSON-RPC 探针 (直连 codex app-server)
-  const dynamic = await queryCodexAppServer(10000)
+  // 2. 原生动态 JSON-RPC 探针：若当前已直连 codex app-server，优先复用活连接（零额外子进程），否则降级按需探测
+  const dynamic =
+    (options?.requestAgent ? await queryLiveCodexRpc(options.requestAgent) : null) ??
+    (await queryCodexAppServer(10000))
   if (dynamic) {
     isLoggedIn = true
     if (dynamic.account?.email) accountEmail = dynamic.account.email
@@ -207,7 +235,7 @@ export async function probeCodexQuota(options?: { sessionId?: string }): Promise
 
   if (!isLoggedIn) {
     return {
-      runtimeId: 'codex-acp',
+      runtimeId,
       provider: 'OpenAI / Codex',
       status: 'unauthorized',
       message: '未登录 Codex (Not logged in)',
@@ -250,7 +278,7 @@ export async function probeCodexQuota(options?: { sessionId?: string }): Promise
   }
 
   return {
-    runtimeId: 'codex-acp',
+    runtimeId,
     provider: 'OpenAI / Codex',
     account: {
       email: accountEmail,

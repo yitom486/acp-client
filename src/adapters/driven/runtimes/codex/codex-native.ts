@@ -120,7 +120,7 @@ export const codexNativeRuntimePlugin: AcpRuntimePlugin = {
       prepareCompatibilityResources(directory, 'native-entry-not-verified'),
   },
   quota: {
-    probeQuota: () => probeCodexQuota(),
+    probeQuota: (options) => probeCodexQuota({ ...options, runtimeId: 'codex-native' }),
   },
   dialect: {
     transformPermissionRequest: ({ params }) => {

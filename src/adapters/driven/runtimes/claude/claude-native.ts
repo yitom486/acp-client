@@ -1,4 +1,5 @@
-import { existsSync } from 'node:fs'
+import { spawnSync } from 'node:child_process'
+import { existsSync, statSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { delimiter, join } from 'node:path'
 import type { AcpRuntimePlugin } from '../../../../ports'
@@ -23,6 +24,100 @@ export interface ClaudeCliPathOverrides {
   platform?: NodeJS.Platform
   env?: NodeJS.ProcessEnv
   home?: string
+  /** Optional session ID to resume from disk on spawn (`--resume <id>`). */
+  resumeSessionId?: string
+  /** When resuming, fork into a new session (`--fork-session`). */
+  forkSession?: boolean
+  /** When true, probe `claude --help` (cached by file `size:mtimeMs`) to drop flags unsupported by older CLIs. */
+  probeFlags?: boolean
+}
+
+const flagSupportCache = new Map<string, { partialMessages: boolean; permissionPromptTool: boolean }>()
+
+export function clearClaudeCliFlagCache(): void {
+  flagSupportCache.clear()
+}
+
+function resolveExecutableFingerprint(
+  command: string,
+  env: NodeJS.ProcessEnv,
+  platform: NodeJS.Platform,
+): string | null {
+  try {
+    if (existsSync(command)) {
+      const st = statSync(command)
+      return `${command}:${st.size}:${Math.trunc(st.mtimeMs)}`
+    }
+  } catch {
+    // Fall through to PATH lookup.
+  }
+  const pathValue = env.PATH ?? env.Path ?? ''
+  const sep = platform === 'win32' ? ';' : delimiter
+  for (const dir of pathValue.split(sep)) {
+    const trimmed = dir.trim().replace(/^"|"$/g, '')
+    if (!trimmed) continue
+    const candidate = join(trimmed, command)
+    try {
+      if (existsSync(candidate)) {
+        const st = statSync(candidate)
+        return `${candidate}:${st.size}:${Math.trunc(st.mtimeMs)}`
+      }
+    } catch {
+      // Skip unreadable entry.
+    }
+  }
+  return null
+}
+
+/**
+ * Probe `claude --help` once per binary `(size:mtimeMs)` fingerprint and return
+ * compatible stream-json CLI arguments (safely omitting newer flags on older CLIs).
+ */
+export function probeClaudeCliFlags(
+  command: string,
+  options?: { platform?: NodeJS.Platform; env?: NodeJS.ProcessEnv },
+): string[] {
+  const platform = options?.platform ?? process.platform
+  const env = options?.env ?? process.env
+  const fingerprint = resolveExecutableFingerprint(command, env, platform) ?? command
+  let support = flagSupportCache.get(fingerprint)
+  if (!support) {
+    try {
+      const res = spawnSync(command, ['--help'], {
+        encoding: 'utf8',
+        timeout: 4_000,
+        windowsHide: true,
+        shell: platform === 'win32' && command.toLowerCase().endsWith('.cmd'),
+        env,
+      })
+      const help = `${res.stdout ?? ''}\n${res.stderr ?? ''}`
+      if (!res.error && help.trim().length > 0) {
+        support = {
+          partialMessages: help.includes('--include-partial-messages'),
+          permissionPromptTool: help.includes('--permission-prompt-tool'),
+        }
+        flagSupportCache.set(fingerprint, support)
+      }
+    } catch {
+      // Keep default full flags when help probe fails.
+    }
+  }
+  if (!support) return [...CLAUDE_NATIVE_STREAM_JSON_ARGS]
+  const args = ['--output-format', 'stream-json', '--input-format', 'stream-json', '--verbose']
+  if (support.partialMessages) args.push('--include-partial-messages')
+  if (support.permissionPromptTool) args.push('--permission-prompt-tool', 'stdio')
+  return args
+}
+
+function appendResumeArgs(
+  args: string[],
+  options?: { resumeSessionId?: string; forkSession?: boolean },
+): string[] {
+  const resumeId = options?.resumeSessionId?.trim()
+  if (!resumeId) return args
+  const out = [...args, '--resume', resumeId]
+  if (options?.forkSession) out.push('--fork-session')
+  return out
 }
 
 function isOnPath(command: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
@@ -51,12 +146,16 @@ export function resolveClaudeCliCommand(
   const platform = overrides?.platform ?? process.platform
   const env = overrides?.env ?? process.env
   const home = overrides?.home ?? homedir()
-  const args = [...CLAUDE_NATIVE_STREAM_JSON_ARGS]
+  const buildArgs = (cmd: string) =>
+    appendResumeArgs(
+      overrides?.probeFlags ? probeClaudeCliFlags(cmd, { platform, env }) : [...CLAUDE_NATIVE_STREAM_JSON_ARGS],
+      overrides,
+    )
 
   const binaries = platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude']
   for (const binary of binaries) {
     if (isOnPath(binary, env, platform)) {
-      return { command: binary, args }
+      return { command: binary, args: buildArgs(binary) }
     }
   }
 
@@ -87,13 +186,40 @@ export function resolveClaudeCliCommand(
   for (const candidate of candidates) {
     try {
       if (candidate && existsSync(candidate)) {
-        return { command: candidate, args }
+        return { command: candidate, args: buildArgs(candidate) }
       }
     } catch {
       // Ignore unreadable path.
     }
   }
   return null
+}
+
+/**
+ * Create a customized `claude-native` plugin (e.g. spawning directly with
+ * `--resume <sessionId>` / `--fork-session` and/or binary `--help` flag probing).
+ */
+export function createClaudeNativePlugin(options?: {
+  resumeSessionId?: string
+  forkSession?: boolean
+  probeFlags?: boolean
+}): AcpRuntimePlugin {
+  return {
+    ...claudeNativeRuntimePlugin,
+    manifest: {
+      ...claudeNativeRuntimePlugin.manifest,
+      args: appendResumeArgs([...CLAUDE_NATIVE_STREAM_JSON_ARGS], options),
+    },
+    spawn: {
+      ...claudeNativeRuntimePlugin.spawn,
+      resolveCommand: () =>
+        resolveClaudeCliCommand({
+          resumeSessionId: options?.resumeSessionId,
+          forkSession: options?.forkSession,
+          probeFlags: options?.probeFlags ?? true,
+        }),
+    },
+  }
 }
 
 /**
@@ -129,7 +255,7 @@ export const claudeNativeRuntimePlugin: AcpRuntimePlugin = {
     tryDirectSessionFirst: true,
   },
   spawn: {
-    resolveCommand: () => resolveClaudeCliCommand(),
+    resolveCommand: () => resolveClaudeCliCommand({ probeFlags: true }),
   },
   resources: {
     capability: { entry: null, strategy: 'compatibility', configHome: 'CLAUDE_CONFIG_DIR' },

@@ -11,6 +11,11 @@ import {
   type SdkRequestActivityController,
   type SdkRequestActivityOptions,
 } from '../../../ports'
+import {
+  deleteClaudeDiskSession,
+  listClaudeDiskSessions,
+  readClaudeTranscriptMessages,
+} from './claude-transcript-store'
 import { NdjsonGuardTransform } from './ndjson-guard-transform'
 import { createSdkRequestActivityController } from './sdk-client'
 
@@ -820,9 +825,12 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
                 version: claudeVersion ?? asString(initRes.version),
               },
               agentCapabilities: {
-                loadSession: false,
+                loadSession: true,
                 sessionCapabilities: {
                   resume: {},
+                  list: {},
+                  close: {},
+                  delete: {},
                 },
                 promptCapabilities: {
                   image: true,
@@ -837,10 +845,35 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
             return response as T
           }
 
+          if (method === 'session/list') {
+            const cwd = asString(rec.cwd) ?? handlers.getWorkspaceRoot() ?? process.cwd()
+            const sessions = listClaudeDiskSessions({ cwd })
+            return { sessions, nextCursor: null } as T
+          }
+
+          if (method === 'session/delete') {
+            const targetId = asString(rec.sessionId)
+            const cwd = asString(rec.cwd) ?? handlers.getWorkspaceRoot() ?? process.cwd()
+            if (targetId) {
+              deleteClaudeDiskSession(targetId, { cwd })
+            }
+            return {} as T
+          }
+
           if (method === 'session/new' || method === 'session/resume' || method === 'session/load') {
             const requestedId = asString(rec.sessionId)
             if (requestedId) {
               activeSessionId = requestedId
+            }
+            if (method === 'session/load' && requestedId) {
+              const cwd = asString(rec.cwd) ?? handlers.getWorkspaceRoot() ?? process.cwd()
+              const messages = readClaudeTranscriptMessages(requestedId, { cwd })
+              for (const item of messages) {
+                emitUpdate(activeSessionId, {
+                  sessionUpdate: item.role === 'user' ? 'user_message_chunk' : 'agent_message_chunk',
+                  content: { type: 'text', text: item.text },
+                })
+              }
             }
             const mcpMap = translateMcpServersToClaudeMap(rec.mcpServers)
             if (mcpMap) {

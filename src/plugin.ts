@@ -31,6 +31,11 @@ export {
 export { createCodexAppServerTransport } from './adapters/driven/transport/codex-app-server-transport'
 export { createClaudeStreamJsonTransport } from './adapters/driven/transport/claude-stream-json-transport'
 export { createPiJsonlRpcTransport } from './adapters/driven/transport/pi-jsonl-rpc-transport'
+export {
+  clearClaudeCliFlagCache,
+  createClaudeNativePlugin,
+  probeClaudeCliFlags,
+} from './adapters/driven/runtimes/claude/claude-native'
 export { prepareCompatibilityResources } from './adapters/driven/resources/runtime-bindings'
 export {
   digestAppResources,

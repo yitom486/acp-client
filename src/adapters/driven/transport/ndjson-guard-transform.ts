@@ -14,10 +14,12 @@ export interface OversizedNdjsonLineInfo {
 export interface NdjsonGuardOptions {
   /** Maximum permitted bytes for a single newline-delimited JSON line (default 32 MiB). */
   maxLineBytes?: number
-  /** Invoked when a non-JSON / non-JSON-RPC line is observed on stdout instead of crashing the stream. */
+  /** Invoked when a non-JSON / non-protocol line is observed on stdout instead of crashing the stream. */
   onOtherLine?: (line: string) => void
   /** Invoked when a single line exceeds `maxLineBytes` and is dropped to protect memory. */
   onOversizedLine?: (info: OversizedNdjsonLineInfo) => void
+  /** Custom predicate for valid protocol objects (defaults to JSON-RPC 2.0 object framing). */
+  acceptObject?: (parsed: Record<string, unknown>) => boolean
 }
 
 function extractLeadingJsonRpcId(prefix: string): string | number | undefined {
@@ -28,18 +30,24 @@ function extractLeadingJsonRpcId(prefix: string): string | number | undefined {
   return Number.isSafeInteger(num) ? num : undefined
 }
 
-function isJsonRpcObjectLine(trimmed: string): boolean {
+function isDefaultJsonRpcObject(record: Record<string, unknown>): boolean {
+  return (
+    record.jsonrpc === '2.0' ||
+    typeof record.method === 'string' ||
+    'result' in record ||
+    'error' in record
+  )
+}
+
+function isAcceptedJsonObjectLine(
+  trimmed: string,
+  acceptObject: (record: Record<string, unknown>) => boolean,
+): boolean {
   if (!trimmed.startsWith('{')) return false
   try {
     const parsed: unknown = JSON.parse(trimmed)
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return false
-    const record = parsed as Record<string, unknown>
-    return (
-      record.jsonrpc === '2.0' ||
-      typeof record.method === 'string' ||
-      'result' in record ||
-      'error' in record
-    )
+    return acceptObject(parsed as Record<string, unknown>)
   } catch {
     return false
   }
@@ -57,6 +65,7 @@ export class NdjsonGuardTransform extends Transform {
   private readonly maxLineBytes: number
   private readonly onOtherLine?: (line: string) => void
   private readonly onOversizedLine?: (info: OversizedNdjsonLineInfo) => void
+  private readonly acceptObject: (record: Record<string, unknown>) => boolean
 
   private pendingChunks: Buffer[] = []
   private pendingBytes = 0
@@ -74,6 +83,7 @@ export class NdjsonGuardTransform extends Transform {
         : DEFAULT_MAX_NDJSON_LINE_BYTES
     this.onOtherLine = options.onOtherLine
     this.onOversizedLine = options.onOversizedLine
+    this.acceptObject = options.acceptObject ?? isDefaultJsonRpcObject
   }
 
   private appendSegment(segment: Buffer): void {
@@ -129,7 +139,7 @@ export class NdjsonGuardTransform extends Transform {
     const trimmed = line.trim()
     if (!trimmed) return
 
-    if (isJsonRpcObjectLine(trimmed)) {
+    if (isAcceptedJsonObjectLine(trimmed, this.acceptObject)) {
       this.push(`${trimmed}\n`, 'utf8')
       return
     }

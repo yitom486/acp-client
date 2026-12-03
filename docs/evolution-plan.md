@@ -199,6 +199,6 @@ export interface RuntimeDialectCapability {
 ### Phase 3：多协议原生直连（能力跃迁）
 - [x] 细化 `AgentTransportPort` 协议抽象，支持插件声明 `AcpRuntimePlugin.transport` 注入自定义原生 Transport
 - [x] 实现 `CodexAppServerTransport`（直连本机 `codex app-server`，零 `bunx` 依赖）与 `codex-native` 插件
-- [ ] 实现 `ClaudeSdkTransport`（直连本机 `claude` CLI + `@anthropic-ai/claude-agent-sdk` 或原生 `stream-json`）并映射为统一会话事件与能力
+- [x] 实现 `ClaudeStreamJsonTransport`（直连本机 `claude` CLI 原生 `stream-json` 双向控制协议，零 `bunx` / 零额外 SDK 依赖）与 `claude-native` 插件
 - [ ] 实现 `JsonlRpcTransport`（接入 `pi` 等轻量 JSONL Agent）
 - [ ] 更新 Sidecar 协议与 `docs/api-reference.md` / `docs/adding-an-agent.md`，保持 `src/architecture-boundaries.test.ts` 全绿

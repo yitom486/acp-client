@@ -8,6 +8,7 @@ import { prepareCompatibilityResources } from '../../resources/runtime-bindings'
 import { probeClaudeQuota } from './quota'
 
 export * from './quota'
+export * from './claude-native'
 
 export function resolveClaudeHome(): string {
   const fromEnv = process.env.CLAUDE_CONFIG_DIR?.trim()

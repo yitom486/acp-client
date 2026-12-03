@@ -14,7 +14,7 @@ import type {
 import { createSessionConfigHomeFromLayout } from '../resources/session-config'
 import { agyRuntimePlugin } from './agy'
 import { antigravityCliRuntimePlugin } from './antigravity-cli'
-import { claudeRuntimePlugin } from './claude'
+import { claudeNativeRuntimePlugin, claudeRuntimePlugin } from './claude'
 import { codexNativeRuntimePlugin, codexRuntimePlugin } from './codex'
 import { copilotRuntimePlugin } from './copilot'
 import { cursorRuntimePlugin } from './cursor'
@@ -27,6 +27,7 @@ export const BUILTIN_RUNTIME_PLUGINS: readonly AcpRuntimePlugin[] = [
   codexRuntimePlugin,
   codexNativeRuntimePlugin,
   claudeRuntimePlugin,
+  claudeNativeRuntimePlugin,
   geminiRuntimePlugin,
   copilotRuntimePlugin,
   opencodeRuntimePlugin,

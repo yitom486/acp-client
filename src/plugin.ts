@@ -28,6 +28,7 @@ export {
   type NdjsonJsonRpcPeerHandlers,
 } from './adapters/driven/transport/ndjson-jsonrpc-peer'
 export { createCodexAppServerTransport } from './adapters/driven/transport/codex-app-server-transport'
+export { createClaudeStreamJsonTransport } from './adapters/driven/transport/claude-stream-json-transport'
 export { prepareCompatibilityResources } from './adapters/driven/resources/runtime-bindings'
 export {
   digestAppResources,

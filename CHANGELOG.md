@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.3] - 2026-12-04
+
+### Added
+- **Lightweight `claude-sdk` local CLI forwarding**: Exported pure `resolveClaudeCliExecutablePath`, `createClaudeSdkPlugin`, and `ClaudeAgentSdkTransportOptions` (`resolveExecutable`), allowing hosts to bundle only the lightweight `@anthropic-ai/claude-agent-sdk` JS package (~5 MB) and forward a trusted host-resolved `claude` CLI path to `pathToClaudeCodeExecutable` while still stripping untrusted `nativeOptions.pathToClaudeCodeExecutable`.
+- **Zero-spawn local runtime discovery**: Added `discoverLocalRuntimes`, `discoverLocalRuntime`, `selectPreferredRuntime`, and `partitionDiscoveredRuntimes` to probe installed CLIs, optional SDK packages, and auth readiness without spawning child processes.
+
 ## [0.4.2] - 2026-12-03
 
 ### Added

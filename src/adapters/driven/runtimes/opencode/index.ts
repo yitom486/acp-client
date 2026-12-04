@@ -132,7 +132,7 @@ export const opencodeRuntimePlugin: AcpRuntimePlugin = {
     },
   },
   quota: {
-    probeQuota: () => probeOpencodeQuota('opencode'),
+    probeQuota: (options) => probeOpencodeQuota({ ...options, runtimeId: options?.runtimeId ?? 'opencode' }),
   },
   errors: {
     classifyError: classifyOpencodeError,

@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.4] - 2026-12-04
+
+### Added
+- **Unified quota probe interface**: Exported `probeRuntimeQuota` (from both `@yitom/acp-client` and `@yitom/acp-client/plugin`), extended `RuntimeQuotaProbeOptions` and `client.getQuota()` with `runtimeId`, `force`, `env`, `home`, `platform`, `proxySettings`, and `signal`, and added `'unavailable'` to `AcpQuotaStatus` so unauthenticated or non-subscription runtimes degrade quietly instead of raising false error badges.
+- **OpenCode 2.x & OpenCode Go quota**: Updated `probeOpencodeAuth` / `probeOpencodeQuota` to read OpenCode 2.x `opencode.db` (`credential` SQLite table via `node:sqlite`) alongside 1.x `auth.json`, query `https://opencode.ai/zen/go/v1/usage` for 5-hour/weekly/monthly Go windows, wire `opencode-v2`, and augment `PATH` for GUI processes.
+- **Antigravity CLI (`/usage`) quota**: Implemented `probeAntigravityCliQuota` via `agy -p /usage --output-format json --print-timeout 20s` with `AGY_CLI_DISABLE_AUTO_UPDATE=true`, `>= 1.1.11` version gate, permanent turn-execution safety latch, epoch-0 timestamp filtering, and multi-pool (`Gemini Models`, `Claude and GPT models`) normalization.
+- **Claude OAuth & unified proxy forwarding**: Added `https://api.anthropic.com/api/oauth/usage` window parsing in `probeClaudeQuota`, third-party `ANTHROPIC_BASE_URL` / `OPENAI_BASE_URL` proxy guards, and shared HTTP/CONNECT proxy forwarding (`quotaFetch`) across OpenCode, Claude, Codex, and DeepSeek quota probes.
+
 ## [0.4.3] - 2026-12-04
 
 ### Added

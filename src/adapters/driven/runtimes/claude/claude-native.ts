@@ -306,7 +306,7 @@ export const claudeNativeRuntimePlugin: AcpRuntimePlugin = {
       prepareCompatibilityResources(directory, 'native-entry-not-verified'),
   },
   quota: {
-    probeQuota: () => probeClaudeQuota(),
+    probeQuota: (options) => probeClaudeQuota({ ...options, runtimeId: options?.runtimeId ?? 'claude-native' }),
   },
   dialect: {
     transformPermissionRequest: ({ params }) => {

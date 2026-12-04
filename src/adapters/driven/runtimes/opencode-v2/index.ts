@@ -2,6 +2,7 @@ import { OPENCODE_CLI_NPM_PACKAGE } from '../../../../domain/contracts'
 import type { AcpRuntimePlugin } from '../../../../ports'
 import { prepareCompatibilityResources } from '../../resources/runtime-bindings'
 import { probeOpencodeAuth } from '../_shared/opencode-auth'
+import { probeOpencodeQuota } from '../_shared/opencode-quota'
 import { classifyOpencodeError, opencodeDialect } from '../_shared/opencode-dialect'
 
 export const opencodeV2RuntimePlugin: AcpRuntimePlugin = {
@@ -31,6 +32,9 @@ export const opencodeV2RuntimePlugin: AcpRuntimePlugin = {
     orderAuthMethods: (methods) => methods,
     canSkipInteractiveAuth: () => false,
     tryDirectSessionFirst: true,
+  },
+  quota: {
+    probeQuota: (options) => probeOpencodeQuota({ ...options, runtimeId: options?.runtimeId ?? 'opencode-v2' }),
   },
   spawn: {
     getSpawnEnv: () => ({

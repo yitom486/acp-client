@@ -241,15 +241,34 @@ export class ClientSessions {
     return this.quotaCache.get(sessionId, this.config.runtimeInfo.id)
   }
 
-  async getQuota(sessionId?: string): Promise<AcpAgentQuota | null> {
+  async getQuota(
+    sessionIdOrOptions?: string | import('./client-types').AcpClientGetQuotaOptions,
+  ): Promise<AcpAgentQuota | null> {
+    const opts =
+      typeof sessionIdOrOptions === 'string'
+        ? { sessionId: sessionIdOrOptions }
+        : (sessionIdOrOptions ?? {})
+    const sessionId = opts.sessionId
     const cached = this.getCachedQuota(sessionId)
-    if (cached && this.config.quotaCacheTtlMs > 0 && Date.now() - cached.updatedAt < this.config.quotaCacheTtlMs) {
+    if (
+      !opts.force &&
+      cached &&
+      this.config.quotaCacheTtlMs > 0 &&
+      Date.now() - cached.updatedAt < this.config.quotaCacheTtlMs
+    ) {
       return cached
     }
     if (this.config.plugin.quota?.probeQuota) {
       const endpoint = this.connection.isConnected ? this.connection.endpoint : undefined
+      const hasExtraEnv = Object.keys(this.config.extraEnv).length > 0
+      const env = opts.env ?? (hasExtraEnv ? { ...process.env, ...this.config.extraEnv } : undefined)
       const probed = await this.config.plugin.quota.probeQuota({
         sessionId,
+        runtimeId: this.config.plugin.id,
+        force: opts.force,
+        proxySettings: opts.proxySettings ?? this.config.proxyOverride,
+        ...(env ? { env } : {}),
+        ...(opts.signal ? { signal: opts.signal } : {}),
         ...(endpoint
           ? {
               requestAgent: <T = unknown>(method: string, params?: unknown) =>

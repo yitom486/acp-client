@@ -100,6 +100,14 @@ export interface AcpSessionOpened {
   openReport: AcpSessionOpenReport
 }
 
+export interface AcpClientGetQuotaOptions {
+  sessionId?: string
+  force?: boolean
+  env?: NodeJS.ProcessEnv
+  proxySettings?: Partial<AcpProxySettings>
+  signal?: AbortSignal
+}
+
 export interface AcpDisconnectOptions {
   /** Keep a live agent process in the registry across disconnect for warm reuse. */
   keepProcessWarm?: boolean

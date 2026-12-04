@@ -26,6 +26,13 @@ export function createClaudeSdkPlugin(options?: CreateClaudeSdkPluginOptions): A
   return {
     ...claudeNativeRuntimePlugin,
     id: 'claude-sdk',
+    quota: {
+      probeQuota: (options) =>
+        claudeNativeRuntimePlugin.quota!.probeQuota({
+          ...options,
+          runtimeId: options?.runtimeId ?? 'claude-sdk',
+        }),
+    },
     aliases: [],
     manifest: {
       ...claudeNativeRuntimePlugin.manifest,

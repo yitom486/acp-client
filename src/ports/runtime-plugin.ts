@@ -68,6 +68,19 @@ export interface RuntimeResourceCapability {
 
 export interface RuntimeQuotaProbeOptions {
   sessionId?: string
+  runtimeId?: string
+  /** Bypass any plugin-local caching when true (host cache TTL is managed by caller). */
+  force?: boolean
+  /** Explicit environment variables (GUI hosts, tests, custom endpoints). */
+  env?: NodeJS.ProcessEnv
+  /** Optional explicit home directory override (primarily for tests). */
+  home?: string
+  /** Optional explicit platform override (primarily for tests). */
+  platform?: NodeJS.Platform
+  /** Optional proxy settings honored when issuing outbound HTTP usage requests. */
+  proxySettings?: Partial<AcpProxySettings>
+  /** Optional abort signal for CLI or HTTP quota probes. */
+  signal?: AbortSignal
   /** Optional raw agent RPC requester when the client is currently connected. */
   requestAgent?: <T = unknown>(method: string, params?: unknown) => Promise<T>
 }

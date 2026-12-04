@@ -90,5 +90,7 @@ export {
   getAcpRuntime,
   getDefaultAcpRuntime,
   listAcpRuntimes,
+  probeRuntimeQuota,
   type DiscoverLocalRuntimesOptions,
+  type ProbeRuntimeQuotaOptions,
 } from './bootstrap/default-ports'

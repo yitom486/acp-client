@@ -20,6 +20,8 @@ import { existsSync, readFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import type { AcpAccountInfo, AcpAgentQuota, AcpQuotaCredits } from '../../../../domain/contracts'
+import type { RuntimeQuotaProbeOptions } from '../../../../ports'
+import { quotaFetch } from '../_shared/quota-http'
 
 const DEFAULT_API_ORIGIN = 'https://api.deepseek.com'
 const DEFAULT_PLATFORM_ORIGIN = 'https://platform.deepseek.com'
@@ -304,7 +306,7 @@ async function probeApiKeyBalance(
   }
 }
 
-export interface DeepseekQuotaProbeOptions {
+export interface DeepseekQuotaProbeOptions extends RuntimeQuotaProbeOptions {
   /** 覆盖进程环境，便于测试与宿主注入。 */
   env?: NodeJS.ProcessEnv
   fetchImpl?: FetchLike
@@ -326,7 +328,30 @@ export async function probeDeepseekQuota(
 ): Promise<AcpAgentQuota | null> {
   const env = options.env ?? process.env
   const now = options.now ?? Date.now
-  const doFetch = options.fetchImpl ?? fetch
+  const doFetch: FetchLike =
+    options.fetchImpl ??
+    ((input, init) => {
+      const url = typeof input === 'string' ? input : input instanceof URL ? input.toString() : input.url
+      const headers: Record<string, string> = {}
+      if (init?.headers) {
+        new Headers(init.headers).forEach((value, key) => {
+          headers[key] = value
+        })
+      }
+      const signals = [options.signal, init?.signal].filter(
+        (sig): sig is AbortSignal => Boolean(sig),
+      )
+      const combinedSignal =
+        signals.length === 0 ? undefined : signals.length === 1 ? signals[0] : AbortSignal.any(signals)
+      return quotaFetch(url, {
+        method: init?.method?.toUpperCase() === 'POST' ? 'POST' : 'GET',
+        headers,
+        body: typeof init?.body === 'string' ? init.body : undefined,
+        signal: combinedSignal,
+        env,
+        proxySettings: options.proxySettings,
+      })
+    })
 
   const platformOrigin = resolveOrigin(
     options.platformOrigin || env.DSH_PLATFORM_ORIGIN,
@@ -349,13 +374,20 @@ export async function probeDeepseekQuota(
   }
 
   const cacheKey = grant ? `platform:${fingerprint(grant.token)}` : key ? `api:${fingerprint(key)}` : null
-  if (cacheKey && cached && cached.key === cacheKey && now() - cached.at < CACHE_TTL_MS) {
-    return cached.quota
+  if (!options.force && cacheKey && cached && cached.key === cacheKey && now() - cached.at < CACHE_TTL_MS) {
+    return options.runtimeId && cached.quota.runtimeId !== options.runtimeId
+      ? { ...cached.quota, runtimeId: options.runtimeId }
+      : cached.quota
   }
 
   let expired: AcpAgentQuota | null = null
+  const tagRuntimeId = (quota: AcpAgentQuota | null): AcpAgentQuota | null =>
+    quota && options.runtimeId && quota.runtimeId !== options.runtimeId
+      ? { ...quota, runtimeId: options.runtimeId }
+      : quota
+
   if (grant && platformOrigin) {
-    const quota = await probePlatformAccount(grant, platformOrigin, doFetch, now)
+    const quota = tagRuntimeId(await probePlatformAccount(grant, platformOrigin, doFetch, now))
     if (quota && quota.status !== 'unauthorized') {
       if (cacheKey) cached = { key: cacheKey, at: now(), quota }
       return quota
@@ -364,7 +396,7 @@ export async function probeDeepseekQuota(
   }
 
   if (key && apiOrigin) {
-    const quota = await probeApiKeyBalance(key, apiOrigin, doFetch, now)
+    const quota = tagRuntimeId(await probeApiKeyBalance(key, apiOrigin, doFetch, now))
     if (quota) {
       if (cacheKey && quota.status !== 'unauthorized') cached = { key: cacheKey, at: now(), quota }
       return quota

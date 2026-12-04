@@ -26,6 +26,7 @@ const coreEsm = await import(new URL('index.js', DIST).href)
 check('core esm AcpClient', typeof coreEsm.AcpClient === 'function')
 check('core esm BUILTIN_ACP_RUNTIMES', coreEsm.BUILTIN_ACP_RUNTIMES?.some(({ id }) => id === 'claude-sdk'))
 check('core esm local discovery', typeof coreEsm.discoverLocalRuntimes === 'function' && typeof coreEsm.selectPreferredRuntime === 'function')
+check('core esm probeRuntimeQuota', typeof coreEsm.probeRuntimeQuota === 'function')
 check('core esm ACP_CLIENT_VERSION', typeof coreEsm.ACP_CLIENT_VERSION === 'string' && coreEsm.ACP_CLIENT_VERSION.length > 0)
 check('core esm hides internal driven adapters',
   coreEsm.acpReadTextFile === undefined &&
@@ -42,6 +43,7 @@ console.log(JSON.stringify({
   hasMessaging: typeof messaging.AcpAgentMessenger === 'function' && sdk.AcpAgentMessenger === undefined,
   hasClaudeSdk: sdk.BUILTIN_ACP_RUNTIMES?.some(({ id }) => id === 'claude-sdk'),
   hasDiscovery: typeof sdk.discoverLocalRuntimes === 'function' && typeof sdk.selectPreferredRuntime === 'function',
+  hasQuotaProbe: typeof sdk.probeRuntimeQuota === 'function',
   hasVersion: typeof sdk.ACP_CLIENT_VERSION === 'string' && sdk.ACP_CLIENT_VERSION.length > 0,
   leaksInternal: sdk.acpReadTextFile !== undefined || sdk.AcpTerminalManager !== undefined || sdk.spawnAgentProcess !== undefined,
 }));
@@ -57,6 +59,7 @@ check('core cjs entry works without internal leaks',
 const pluginEsm = await import(new URL('plugin.js', DIST).href)
 const load = pluginEsm.readAppResourcesDir(fileURLToPath(FIXTURE))
 check('plugin esm createRuntimeRegistry', typeof pluginEsm.createRuntimeRegistry === 'function')
+check('plugin esm probeRuntimeQuota', typeof pluginEsm.probeRuntimeQuota === 'function')
 check('plugin esm claudeSdk helpers', typeof pluginEsm.createClaudeSdkPlugin === 'function' && typeof pluginEsm.resolveClaudeCliExecutablePath === 'function')
 check('plugin esm AcpClientEngine', typeof pluginEsm.AcpClientEngine === 'function')
 check('plugin esm readAppResourcesDir', load.directoryReadable === true)

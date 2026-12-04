@@ -49,6 +49,7 @@ export type AcpQuotaStatus =
   | 'exhausted'
   | 'banned'
   | 'unauthorized'
+  | 'unavailable'
   | 'unknown'
 
 export interface AcpAgentQuota {

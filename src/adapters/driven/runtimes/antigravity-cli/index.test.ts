@@ -12,7 +12,12 @@ describe('antigravityCliRuntimePlugin（官方 agy acp 插件）', () => {
     expect(antigravityCliRuntimePlugin.auth?.orderAuthMethods?.(methods)).toBe(methods)
     expect(antigravityCliRuntimePlugin.auth?.canSkipInteractiveAuth?.('oauth-personal')).toBe(false)
     expect(typeof antigravityCliRuntimePlugin.quota?.probeQuota).toBe('function')
-    expect(await antigravityCliRuntimePlugin.quota!.probeQuota()).toBeNull()
+    expect(
+      await antigravityCliRuntimePlugin.quota!.probeQuota({
+        env: { PATH: '', AGY_PATH: '/nonexistent-acp-test/agy' },
+        home: '/nonexistent-acp-test-home',
+      }),
+    ).toBeNull()
   })
 
   it('resolveAntigravityCliCommand 探测 PATH 与标准安装目录，缺失时返回 null', () => {

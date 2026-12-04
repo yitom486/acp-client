@@ -104,7 +104,7 @@ export const deepseekRuntimePlugin: AcpRuntimePlugin = {
       prepareCompatibilityResources(directory, 'native-config-entry-not-verified'),
   },
   quota: {
-    probeQuota: () => probeDeepseekQuota(),
+    probeQuota: (options) => probeDeepseekQuota(options),
   },
   errors: { classifyError: classifyDshError },
 }

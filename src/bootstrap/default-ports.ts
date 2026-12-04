@@ -28,6 +28,10 @@ export {
   discoverLocalRuntimes,
   type DiscoverLocalRuntimesOptions,
 } from '../adapters/driven/registry/local-runtime-discovery'
+export {
+  probeRuntimeQuota,
+  type ProbeRuntimeQuotaOptions,
+} from '../adapters/driven/registry/runtime-quota'
 
 export interface DefaultPortsOptions {
   runtimeRegistry?: ReadonlyRuntimeRegistryPort

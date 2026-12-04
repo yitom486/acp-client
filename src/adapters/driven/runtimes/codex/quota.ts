@@ -1,10 +1,19 @@
 import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { spawn } from 'node:child_process'
 import readline from 'node:readline'
 import type { AcpAgentQuota, AcpQuotaLimitWindow } from '../../../../domain/contracts'
 import type { RuntimeQuotaProbeOptions } from '../../../../ports'
+import {
+  buildQuotaProbeEnv,
+  computeQuotaWindowStatus,
+  isThirdPartyBaseUrl,
+  resolveQuotaCliExecutable,
+} from '../_shared/quota-http'
 import { resolveCodexHome } from './codex-auth-preflight'
+
+const OPENAI_OFFICIAL_HOSTS = ['api.openai.com', 'chatgpt.com'] as const
 
 function decodeJwtPayload(token: string): Record<string, unknown> | null {
   try {
@@ -48,7 +57,15 @@ let cachedDynamicResult: { res: CodexAppServerResult; time: number } | null = nu
  * 原生 JSON-RPC 探针: 直连 codex app-server 获取毫秒级实时额度与账户数据
  * 0 Token 消耗、0 ACP 上下文污染、独立并发安全
  */
-async function queryCodexAppServer(timeoutMs = 10000): Promise<CodexAppServerResult | null> {
+async function queryCodexAppServer(
+  timeoutMs = 10000,
+  spawnOpts?: {
+    env?: NodeJS.ProcessEnv
+    home?: string
+    platform?: NodeJS.Platform
+    signal?: AbortSignal
+  },
+): Promise<CodexAppServerResult | null> {
   // 15 秒短缓存，避免高频请求重复创建子进程
   if (cachedDynamicResult && Date.now() - cachedDynamicResult.time < 120000) {
     return cachedDynamicResult.res
@@ -79,12 +96,26 @@ async function queryCodexAppServer(timeoutMs = 10000): Promise<CodexAppServerRes
     timer = setTimeout(() => cleanup(null), timeoutMs)
 
     try {
-      const cmd = process.platform === 'win32' ? 'codex' : (existsSync('/mnt/c/Users') ? 'codex.exe' : 'codex')
+      const platform = spawnOpts?.platform ?? process.platform
+      const isWsl = platform !== 'win32' && existsSync('/mnt/c/Users')
+      const baseCmd = platform === 'win32' ? 'codex' : isWsl ? 'codex.exe' : 'codex'
+      const cmd =
+        resolveQuotaCliExecutable(baseCmd, {
+          runtimeId: 'codex-native',
+          env: spawnOpts?.env,
+          home: spawnOpts?.home,
+          platform,
+        }) ?? baseCmd
       proc = spawn(cmd, ['app-server'], {
         stdio: ['pipe', 'pipe', 'pipe'],
-        shell: process.platform === 'win32',
+        env: spawnOpts?.env ?? process.env,
+        shell: platform === 'win32' && /\.(cmd|bat)$/i.test(cmd),
         windowsHide: true,
       })
+      if (spawnOpts?.signal) {
+        if (spawnOpts.signal.aborted) return cleanup(null)
+        spawnOpts.signal.addEventListener('abort', () => cleanup(null), { once: true })
+      }
 
       if (!proc.stdin || !proc.stdout) {
         return cleanup(null)
@@ -182,7 +213,16 @@ export async function probeCodexQuota(
   options?: RuntimeQuotaProbeOptions & { runtimeId?: string },
 ): Promise<AcpAgentQuota | null> {
   const runtimeId = options?.runtimeId ?? 'codex-acp'
-  const codexHome = resolveCodexHome()
+  const probeEnv = buildQuotaProbeEnv({
+    runtimeId,
+    env: options?.env,
+    home: options?.home,
+    platform: options?.platform,
+    proxySettings: options?.proxySettings,
+  })
+  const effectiveHome =
+    options?.home?.trim() || probeEnv.HOME?.trim() || probeEnv.USERPROFILE?.trim() || homedir()
+  const codexHome = probeEnv.CODEX_HOME?.trim() || (options?.home?.trim() ? join(effectiveHome, '.codex') : resolveCodexHome(probeEnv))
   const authPath = join(codexHome, 'auth.json')
 
   let accountEmail: string | undefined
@@ -215,15 +255,30 @@ export async function probeCodexQuota(
     }
   }
 
-  if (process.env.CODEX_API_KEY || process.env.OPENAI_API_KEY) {
+  if (probeEnv.CODEX_API_KEY?.trim() || probeEnv.OPENAI_API_KEY?.trim()) {
     isLoggedIn = true
     accountPlan = 'API Key (Env)'
+  }
+
+  if (isThirdPartyBaseUrl(probeEnv.OPENAI_BASE_URL, OPENAI_OFFICIAL_HOSTS) && !options?.requestAgent) {
+    return {
+      runtimeId,
+      provider: 'OpenAI / Codex',
+      status: 'unavailable',
+      message: '当前使用自定义 OPENAI_BASE_URL，不查询官方订阅额度',
+      updatedAt: Date.now(),
+    }
   }
 
   // 2. 原生动态 JSON-RPC 探针：若当前已直连 codex app-server，优先复用活连接（零额外子进程），否则降级按需探测
   const dynamic =
     (options?.requestAgent ? await queryLiveCodexRpc(options.requestAgent) : null) ??
-    (await queryCodexAppServer(10000))
+    (await queryCodexAppServer(10000, {
+      env: probeEnv,
+      home: options?.home,
+      platform: options?.platform,
+      signal: options?.signal,
+    }))
   if (dynamic) {
     isLoggedIn = true
     if (dynamic.account?.email) accountEmail = dynamic.account.email
@@ -234,8 +289,8 @@ export async function probeCodexQuota(
     return {
       runtimeId,
       provider: 'OpenAI / Codex',
-      status: 'unauthorized',
-      message: '未登录 Codex (Not logged in)',
+      status: 'unavailable',
+      message: '未检测到 Codex 登录凭证，可在终端运行 codex login',
       updatedAt: Date.now(),
     }
   }
@@ -274,6 +329,10 @@ export async function probeCodexQuota(
     }
   }
 
+  const statusWindows = [primaryWindow, secondaryWindow].filter(
+    (w): w is AcpQuotaLimitWindow => Boolean(w),
+  )
+
   return {
     runtimeId,
     provider: 'OpenAI / Codex',
@@ -285,7 +344,7 @@ export async function probeCodexQuota(
     primaryWindow,
     secondaryWindow,
     credits,
-    status: 'ok',
+    status: computeQuotaWindowStatus(statusWindows, 'ok'),
     updatedAt: Date.now(),
   }
 }

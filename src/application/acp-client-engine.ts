@@ -95,8 +95,10 @@ export class AcpClientEngine {
     return this.sessions.getCachedQuota(sessionId)
   }
 
-  getQuota(sessionId?: string): Promise<AcpAgentQuota | null> {
-    return this.sessions.getQuota(sessionId)
+  getQuota(
+    sessionIdOrOptions?: string | import('./client-types').AcpClientGetQuotaOptions,
+  ): Promise<AcpAgentQuota | null> {
+    return this.sessions.getQuota(sessionIdOrOptions)
   }
 
   getAvailableCommands(sessionId: string): AcpAvailableCommand[] | undefined {

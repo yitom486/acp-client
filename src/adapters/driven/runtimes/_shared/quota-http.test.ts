@@ -48,6 +48,14 @@ describe('quota-http shared helpers', () => {
     expect(env.HTTPS_PROXY).toBe('http://127.0.0.1:7897')
     expect(env.PATH).toContain('/home/tester/.opencode/bin')
     expect(env.PATH).toContain('/home/tester/.local/bin')
+
+    const winEnv = buildQuotaProbeEnv({
+      runtimeId: 'opencode',
+      platform: 'win32',
+      home: 'C:\\Users\\tester',
+      env: { PATH: 'C:\\Windows\\System32' },
+    })
+    expect(winEnv.PATH).toContain('C:\\Users\\tester\\AppData\\Local\\opencode')
   })
 
   it('quotaFetch blocks redirects to untrusted hosts', async () => {

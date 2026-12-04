@@ -3,7 +3,11 @@ import { existsSync } from 'node:fs'
 import { request as httpRequest } from 'node:http'
 import { request as httpsRequest } from 'node:https'
 import { homedir } from 'node:os'
-import { isAbsolute, join } from 'node:path'
+import { isAbsolute, posix as pathPosix, win32 as pathWin32 } from 'node:path'
+
+function pathJoin(platform: NodeJS.Platform, ...parts: string[]): string {
+  return platform === 'win32' ? pathWin32.join(...parts) : pathPosix.join(...parts)
+}
 import { connect as tlsConnect } from 'node:tls'
 import type { AcpProxySettings, AcpQuotaLimitWindow, AcpQuotaStatus } from '../../../../domain/contracts'
 import { buildAcpProxySpawnEnv, DEFAULT_ACP_PROXY_SETTINGS } from '../../host/acp-proxy-service'
@@ -40,23 +44,23 @@ export function getDefaultQuotaCliDirs(options?: {
 
   if (platform === 'win32') {
     const localAppData =
-      env.LOCALAPPDATA?.trim() || (home ? join(home, 'AppData', 'Local') : '')
-    const appData = env.APPDATA?.trim() || (home ? join(home, 'AppData', 'Roaming') : '')
+      env.LOCALAPPDATA?.trim() || (home ? pathJoin(platform, home, 'AppData', 'Local') : '')
+    const appData = env.APPDATA?.trim() || (home ? pathJoin(platform, home, 'AppData', 'Roaming') : '')
     if (options?.runtimeId === 'opencode' && localAppData) {
-      dirs.push(join(localAppData, 'opencode'))
+      dirs.push(pathJoin(platform, localAppData, 'opencode'))
     }
-    if (home) dirs.push(join(home, '.local', 'bin'))
-    if (localAppData) dirs.push(join(localAppData, 'Programs'))
-    if (appData) dirs.push(join(appData, 'npm'))
+    if (home) dirs.push(pathJoin(platform, home, '.local', 'bin'))
+    if (localAppData) dirs.push(pathJoin(platform, localAppData, 'Programs'))
+    if (appData) dirs.push(pathJoin(platform, appData, 'npm'))
     return dirs
   }
 
   if (home) {
     if (!options?.runtimeId || options.runtimeId === 'opencode' || options.runtimeId === 'opencode-v2') {
-      dirs.push(join(home, '.opencode', 'bin'))
+      dirs.push(pathJoin(platform, home, '.opencode', 'bin'))
     }
-    dirs.push(join(home, '.local', 'bin'))
-    dirs.push(join(home, '.bun', 'bin'))
+    dirs.push(pathJoin(platform, home, '.local', 'bin'))
+    dirs.push(pathJoin(platform, home, '.bun', 'bin'))
   }
   dirs.push('/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin')
   return dirs
@@ -127,7 +131,7 @@ export function resolveQuotaCliExecutable(
     if (!dir || seenDirs.has(dir)) continue
     seenDirs.add(dir)
     for (const name of names) {
-      const candidate = join(dir, name)
+      const candidate = pathJoin(platform, dir, name)
       try {
         if (existsSync(candidate)) return candidate
       } catch {

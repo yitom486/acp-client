@@ -1,4 +1,5 @@
 export * from './acp-registry-catalog'
 export * from './binary-compatibility-probe'
+export * from './local-runtime-discovery'
 export * from './managed-runtime-installer'
 export * from './registry-plugin-factory'

@@ -20,6 +20,7 @@ export * from './adapters/driving/sdk/acp-client'
 // ── Domain Contracts & Pure Host Helpers ──
 export * from './domain/contracts'
 export * from './domain/registry/acp-registry'
+export * from './domain/registry/local-runtime-discovery'
 export * from './domain/session/available-commands'
 export * from './domain/session/code-mode'
 export * from './domain/session/config-options'
@@ -84,7 +85,10 @@ export {
   BUILTIN_ACP_RUNTIMES,
   DEFAULT_RUNTIME_REGISTRY,
   NATIVE_ELIGIBLE_BRIDGE_VERSIONS,
+  discoverLocalRuntime,
+  discoverLocalRuntimes,
   getAcpRuntime,
   getDefaultAcpRuntime,
   listAcpRuntimes,
+  type DiscoverLocalRuntimesOptions,
 } from './bootstrap/default-ports'

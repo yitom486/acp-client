@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto'
+import { isAbsolute } from 'node:path'
 import { PassThrough } from 'node:stream'
 import type { AcpConfigOptionValue } from '../../../domain/contracts'
 import { isAcpPermissionOutcome } from '../../../domain/session/permission'
@@ -132,7 +133,28 @@ function awaitOperation<T>(
   })
 }
 
-export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): AgentTransportPort {
+export interface ClaudeAgentSdkTransportOptions {
+  loadSdk?: () => Promise<ClaudeAgentSdkModule>
+  /**
+   * Trusted host-side resolver returning a local `claude` CLI executable path
+   * passed to `@anthropic-ai/claude-agent-sdk` as `pathToClaudeCodeExecutable`.
+   * Returning null/undefined lets the SDK fall back to its bundled binary.
+   */
+  resolveExecutable?: () => string | null | undefined
+}
+
+export function createClaudeAgentSdkTransport(
+  loadSdkOrOptions?: (() => Promise<ClaudeAgentSdkModule>) | ClaudeAgentSdkTransportOptions,
+): AgentTransportPort {
+  const loadSdk =
+    typeof loadSdkOrOptions === 'function'
+      ? loadSdkOrOptions
+      : loadSdkOrOptions?.loadSdk ?? loadClaudeAgentSdk
+  const resolveExecutable =
+    typeof loadSdkOrOptions === 'function'
+      ? undefined
+      : loadSdkOrOptions?.resolveExecutable
+
   return {
     acceptsNativeOptions: true,
     launch(request) {
@@ -367,12 +389,29 @@ export function createClaudeAgentSdkTransport(loadSdk = loadClaudeAgentSdk): Age
         if (safeNativeOptions.permissionMode === 'bypassPermissions') {
           delete safeNativeOptions.permissionMode
         }
+        let hostExecutable: string | undefined
+        if (resolveExecutable) {
+          try {
+            const resolved = resolveExecutable()
+            if (typeof resolved === 'string' && resolved.trim()) {
+              hostExecutable = resolved.trim()
+            }
+          } catch {
+            hostExecutable = undefined
+          }
+        } else {
+          const runtimeCommand = typeof launch.runtime.command === 'string' ? launch.runtime.command.trim() : ''
+          if (runtimeCommand && isAbsolute(runtimeCommand)) {
+            hostExecutable = runtimeCommand
+          }
+        }
         let query: ClaudeQuery
         try {
           query = api.query({
             prompt: input,
             options: {
               ...safeNativeOptions,
+              ...(hostExecutable ? { pathToClaudeCodeExecutable: hostExecutable } : {}),
               cwd, env, abortController: abort, includePartialMessages: true, enableFileCheckpointing: true,
               sessionId: mode === 'new' ? id : undefined,
               resume: mode === 'new' ? undefined : id,

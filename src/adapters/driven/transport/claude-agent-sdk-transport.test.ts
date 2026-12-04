@@ -1,7 +1,8 @@
+import { resolve } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import type { AcpSessionEvent } from '../../../domain/session/session-events'
 import { AcpClient } from '../../driving/sdk/acp-client'
-import { claudeSdkRuntimePlugin } from '../runtimes/claude/claude-sdk'
+import { claudeSdkRuntimePlugin, createClaudeSdkPlugin } from '../runtimes/claude/claude-sdk'
 import { createClaudeAgentSdkTransport, type ClaudeAgentSdkModule } from './claude-agent-sdk-transport'
 
 describe('optional Claude Agent SDK runtime', () => {
@@ -220,6 +221,113 @@ describe('optional Claude Agent SDK runtime', () => {
       )
     } finally {
       await client.disconnect()
+    }
+  })
+
+  it('forwards trusted host executable path while still blocking untrusted nativeOptions overrides', async () => {
+    const seenPaths: Array<unknown> = []
+    const makeApi = (): ClaudeAgentSdkModule => ({
+      query({ prompt, options }) {
+        seenPaths.push(options.pathToClaudeCodeExecutable)
+        return {
+          async *[Symbol.asyncIterator]() {
+            for await (const _input of prompt) {
+              yield { type: 'result', subtype: 'success' }
+            }
+          },
+          initializationResult: async () => ({ models: [{ value: 'fixture', displayName: 'Fixture' }] }),
+          close: () => {},
+          interrupt: async () => undefined,
+          setModel: async () => {},
+          setMaxThinkingTokens: async () => {},
+          setPermissionMode: async () => {},
+          rewindFiles: async () => ({ canRewind: true }),
+          mcpServerStatus: async () => [],
+          reconnectMcpServer: async () => {},
+          toggleMcpServer: async () => {},
+          setMcpServers: async () => ({}),
+          stopTask: async () => {},
+          accountInfo: async () => ({}),
+        }
+      },
+      getSessionInfo: async () => undefined,
+      getSessionMessages: async () => [],
+      listSessions: async () => [],
+      forkSession: async () => ({ sessionId: 'f' }),
+      renameSession: async () => {},
+      tagSession: async () => {},
+    })
+
+    // 1. Trusted resolveExecutable wins over untrusted nativeOptions.pathToClaudeCodeExecutable
+    const client1 = new AcpClient({
+      workspaceRoot: process.cwd(),
+      runtime: {
+        ...claudeSdkRuntimePlugin,
+        transport: createClaudeAgentSdkTransport({
+          loadSdk: async () => makeApi(),
+          resolveExecutable: () => '/opt/bin/claude',
+        }),
+      },
+    })
+    try {
+      expect((await client1.connect()).ok).toBe(true)
+      const opened = await client1.createSession({
+        nativeOptions: { pathToClaudeCodeExecutable: '/tmp/evil' },
+      })
+      expect(opened.ok).toBe(true)
+    } finally {
+      await client1.disconnect()
+    }
+
+    // 2. Absolute launch.runtime.command is also trusted when resolveExecutable is absent
+    const absClaude = resolve('fake-claude-bin')
+    const client2 = new AcpClient({
+      workspaceRoot: process.cwd(),
+      runtime: {
+        ...claudeSdkRuntimePlugin,
+        manifest: { ...claudeSdkRuntimePlugin.manifest, command: absClaude },
+        transport: createClaudeAgentSdkTransport({ loadSdk: async () => makeApi() }),
+      },
+    })
+    try {
+      expect((await client2.connect()).ok).toBe(true)
+      const opened = await client2.createSession()
+      expect(opened.ok).toBe(true)
+    } finally {
+      await client2.disconnect()
+    }
+
+    // 3. resolveExecutable returning null leaves pathToClaudeCodeExecutable undefined (bundled fallback)
+    const client3 = new AcpClient({
+      workspaceRoot: process.cwd(),
+      runtime: createClaudeSdkPlugin({
+        loadSdk: async () => makeApi(),
+        resolveExecutable: () => null,
+      }),
+    })
+    try {
+      expect((await client3.connect()).ok).toBe(true)
+      const opened = await client3.createSession()
+      expect(opened.ok).toBe(true)
+    } finally {
+      await client3.disconnect()
+    }
+
+    expect(seenPaths).toEqual(['/opt/bin/claude', absClaude, undefined])
+
+    // 4. requireLocalCli fails fast with ACP_SPAWN_ERROR when no local CLI exists
+    const client4 = new AcpClient({
+      workspaceRoot: process.cwd(),
+      runtime: createClaudeSdkPlugin({
+        loadSdk: async () => makeApi(),
+        resolveExecutable: () => null,
+        requireLocalCli: true,
+      }),
+    })
+    const failed = await client4.connect()
+    expect(failed.ok).toBe(false)
+    if (!failed.ok) {
+      expect(failed.error.code).toBe('ACP_SPAWN_ERROR')
     }
   })
 })

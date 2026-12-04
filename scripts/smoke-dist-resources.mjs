@@ -25,6 +25,7 @@ function check(name, cond, extra = '') {
 const coreEsm = await import(new URL('index.js', DIST).href)
 check('core esm AcpClient', typeof coreEsm.AcpClient === 'function')
 check('core esm BUILTIN_ACP_RUNTIMES', coreEsm.BUILTIN_ACP_RUNTIMES?.some(({ id }) => id === 'claude-sdk'))
+check('core esm local discovery', typeof coreEsm.discoverLocalRuntimes === 'function' && typeof coreEsm.selectPreferredRuntime === 'function')
 check('core esm ACP_CLIENT_VERSION', typeof coreEsm.ACP_CLIENT_VERSION === 'string' && coreEsm.ACP_CLIENT_VERSION.length > 0)
 check('core esm hides internal driven adapters',
   coreEsm.acpReadTextFile === undefined &&
@@ -40,6 +41,7 @@ console.log(JSON.stringify({
   hasClient: typeof sdk.AcpClient === 'function',
   hasMessaging: typeof messaging.AcpAgentMessenger === 'function' && sdk.AcpAgentMessenger === undefined,
   hasClaudeSdk: sdk.BUILTIN_ACP_RUNTIMES?.some(({ id }) => id === 'claude-sdk'),
+  hasDiscovery: typeof sdk.discoverLocalRuntimes === 'function' && typeof sdk.selectPreferredRuntime === 'function',
   hasVersion: typeof sdk.ACP_CLIENT_VERSION === 'string' && sdk.ACP_CLIENT_VERSION.length > 0,
   leaksInternal: sdk.acpReadTextFile !== undefined || sdk.AcpTerminalManager !== undefined || sdk.spawnAgentProcess !== undefined,
 }));
@@ -47,7 +49,7 @@ console.log(JSON.stringify({
 let coreCjs = null
 try { coreCjs = JSON.parse((coreCjsProbe.stdout || '').trim().split('\n').pop()) } catch { /* ignore */ }
 check('core cjs entry works without internal leaks',
-  coreCjs?.hasClient === true && coreCjs?.hasClaudeSdk === true && coreCjs?.hasMessaging === true &&
+  coreCjs?.hasClient === true && coreCjs?.hasClaudeSdk === true && coreCjs?.hasDiscovery === true && coreCjs?.hasMessaging === true &&
   coreCjs?.hasVersion === true && coreCjs?.leaksInternal === false,
   ` ${JSON.stringify(coreCjs)}`)
 
@@ -55,6 +57,7 @@ check('core cjs entry works without internal leaks',
 const pluginEsm = await import(new URL('plugin.js', DIST).href)
 const load = pluginEsm.readAppResourcesDir(fileURLToPath(FIXTURE))
 check('plugin esm createRuntimeRegistry', typeof pluginEsm.createRuntimeRegistry === 'function')
+check('plugin esm claudeSdk helpers', typeof pluginEsm.createClaudeSdkPlugin === 'function' && typeof pluginEsm.resolveClaudeCliExecutablePath === 'function')
 check('plugin esm AcpClientEngine', typeof pluginEsm.AcpClientEngine === 'function')
 check('plugin esm readAppResourcesDir', load.directoryReadable === true)
 check('plugin esm skills found', JSON.stringify(load.skills.map((s) => s.name)) === '["demo-render"]')

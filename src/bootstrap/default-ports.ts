@@ -23,6 +23,11 @@ export {
   getDefaultAcpRuntime,
   listAcpRuntimes,
 } from '../adapters/driven/runtimes/registry'
+export {
+  discoverLocalRuntime,
+  discoverLocalRuntimes,
+  type DiscoverLocalRuntimesOptions,
+} from '../adapters/driven/registry/local-runtime-discovery'
 
 export interface DefaultPortsOptions {
   runtimeRegistry?: ReadonlyRuntimeRegistryPort

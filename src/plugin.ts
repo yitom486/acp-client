@@ -15,6 +15,7 @@ export {
 
 export * from './domain/contracts'
 export * from './domain/registry/acp-registry'
+export * from './domain/registry/local-runtime-discovery'
 export * from './domain/auth/auth-method-order'
 export * from './domain/auth/connect-auth-decision'
 export * from './domain/auth/connect-auth-gate'
@@ -30,13 +31,21 @@ export {
 } from './adapters/driven/transport/ndjson-jsonrpc-peer'
 export { createCodexAppServerTransport } from './adapters/driven/transport/codex-app-server-transport'
 export { createClaudeStreamJsonTransport } from './adapters/driven/transport/claude-stream-json-transport'
-export { createClaudeAgentSdkTransport } from './adapters/driven/transport/claude-agent-sdk-transport'
-export { claudeSdkRuntimePlugin } from './adapters/driven/runtimes/claude/claude-sdk'
+export {
+  createClaudeAgentSdkTransport,
+  type ClaudeAgentSdkTransportOptions,
+} from './adapters/driven/transport/claude-agent-sdk-transport'
+export {
+  claudeSdkRuntimePlugin,
+  createClaudeSdkPlugin,
+  type CreateClaudeSdkPluginOptions,
+} from './adapters/driven/runtimes/claude/claude-sdk'
 export { createPiJsonlRpcTransport } from './adapters/driven/transport/pi-jsonl-rpc-transport'
 export {
   clearClaudeCliFlagCache,
   createClaudeNativePlugin,
   probeClaudeCliFlags,
+  resolveClaudeCliExecutablePath,
 } from './adapters/driven/runtimes/claude/claude-native'
 export { prepareCompatibilityResources } from './adapters/driven/resources/runtime-bindings'
 export {

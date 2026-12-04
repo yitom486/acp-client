@@ -120,45 +120,28 @@ function appendResumeArgs(
   return out
 }
 
-function isOnPath(command: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): boolean {
+function findOnPath(command: string, env: NodeJS.ProcessEnv, platform: NodeJS.Platform): string | null {
   const pathValue = env.PATH ?? env.Path ?? ''
-  if (!pathValue.trim()) return false
+  if (!pathValue.trim()) return null
   const sep = platform === 'win32' ? ';' : delimiter
   for (const dir of pathValue.split(sep)) {
     const trimmed = dir.trim().replace(/^"|"$/g, '')
     if (!trimmed) continue
+    const candidate = join(trimmed, command)
     try {
-      if (existsSync(join(trimmed, command))) return true
+      if (existsSync(candidate)) return candidate
     } catch {
       // Skip unreadable PATH entry.
     }
   }
-  return false
+  return null
 }
 
-/**
- * Resolve local host `claude` CLI executable strictly preferring host PATH first,
- * then official user-level installation directories (zero bunx dependency).
- */
-export function resolveClaudeCliCommand(
-  overrides?: ClaudeCliPathOverrides,
-): { command: string; args: string[] } | null {
-  const platform = overrides?.platform ?? process.platform
-  const env = overrides?.env ?? process.env
-  const home = overrides?.home ?? homedir()
-  const buildArgs = (cmd: string) =>
-    appendResumeArgs(
-      overrides?.probeFlags ? probeClaudeCliFlags(cmd, { platform, env }) : [...CLAUDE_NATIVE_STREAM_JSON_ARGS],
-      overrides,
-    )
-
-  const binaries = platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude']
-  for (const binary of binaries) {
-    if (isOnPath(binary, env, platform)) {
-      return { command: binary, args: buildArgs(binary) }
-    }
-  }
-
+function getClaudeCliFallbackCandidates(
+  platform: NodeJS.Platform,
+  env: NodeJS.ProcessEnv,
+  home: string,
+): string[] {
   const candidates: string[] = []
   if (platform === 'win32') {
     const localAppData =
@@ -182,8 +165,62 @@ export function resolveClaudeCliCommand(
     candidates.push('/opt/homebrew/bin/claude')
     candidates.push('/usr/local/bin/claude')
   }
+  return candidates
+}
 
-  for (const candidate of candidates) {
+/**
+ * Resolve the absolute filesystem path to a local `claude` CLI executable
+ * without spawning any subprocess (safe for SDK `pathToClaudeCodeExecutable` and discovery).
+ */
+export function resolveClaudeCliExecutablePath(
+  overrides?: Pick<ClaudeCliPathOverrides, 'platform' | 'env' | 'home'>,
+): string | null {
+  const platform = overrides?.platform ?? process.platform
+  const env = overrides?.env ?? process.env
+  const home = overrides?.home ?? homedir()
+
+  const binaries = platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude']
+  for (const binary of binaries) {
+    const onPath = findOnPath(binary, env, platform)
+    if (onPath) return onPath
+  }
+
+  for (const candidate of getClaudeCliFallbackCandidates(platform, env, home)) {
+    try {
+      if (candidate && existsSync(candidate)) {
+        return candidate
+      }
+    } catch {
+      // Ignore unreadable path.
+    }
+  }
+  return null
+}
+
+/**
+ * Resolve local host `claude` CLI executable strictly preferring host PATH first,
+ * then official user-level installation directories (zero bunx dependency).
+ */
+export function resolveClaudeCliCommand(
+  overrides?: ClaudeCliPathOverrides,
+): { command: string; args: string[] } | null {
+  const platform = overrides?.platform ?? process.platform
+  const env = overrides?.env ?? process.env
+  const home = overrides?.home ?? homedir()
+  const buildArgs = (cmd: string) =>
+    appendResumeArgs(
+      overrides?.probeFlags ? probeClaudeCliFlags(cmd, { platform, env }) : [...CLAUDE_NATIVE_STREAM_JSON_ARGS],
+      overrides,
+    )
+
+  const binaries = platform === 'win32' ? ['claude.exe', 'claude.cmd'] : ['claude']
+  for (const binary of binaries) {
+    if (findOnPath(binary, env, platform)) {
+      return { command: binary, args: buildArgs(binary) }
+    }
+  }
+
+  for (const candidate of getClaudeCliFallbackCandidates(platform, env, home)) {
     try {
       if (candidate && existsSync(candidate)) {
         return { command: candidate, args: buildArgs(candidate) }

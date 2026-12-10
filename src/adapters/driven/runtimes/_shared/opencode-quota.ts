@@ -1,6 +1,6 @@
 import type { AcpAgentQuota, AcpQuotaLimitWindow, AcpQuotaStatus } from '../../../../domain/contracts'
 import type { RuntimeQuotaProbeOptions } from '../../../../ports'
-import { probeOpencodeAuth, resolveOpencodeGoCredential, type OpencodeGoCredential } from './opencode-auth'
+import { probeOpencodeAuth, resolveOpencodeGoCredentials, type OpencodeGoCredential } from './opencode-auth'
 import {
   buildQuotaProbeEnv,
   computeQuotaWindowStatus,
@@ -15,7 +15,14 @@ const OPENCODE_ALLOWED_HOSTS = ['opencode.ai', 'console.opencode.ai'] as const
 
 interface OpenCodeStatsJson {
   totalCost?: number
+  cost?: number
   totalTokens?: {
+    input?: number
+    output?: number
+    reasoning?: number
+    cache?: { read?: number; write?: number }
+  }
+  tokens?: {
     input?: number
     output?: number
     reasoning?: number
@@ -168,8 +175,9 @@ async function probeOpencodeCliStats(
   } catch {
     return null
   }
-  const totalCost = typeof parsed.totalCost === 'number' && Number.isFinite(parsed.totalCost) ? parsed.totalCost : 0
-  const t = parsed.totalTokens
+  const rawCost = typeof parsed.totalCost === 'number' ? parsed.totalCost : parsed.cost
+  const totalCost = typeof rawCost === 'number' && Number.isFinite(rawCost) ? rawCost : 0
+  const t = parsed.totalTokens ?? parsed.tokens
   const totalTokens =
     (t?.input ?? 0) +
     (t?.output ?? 0) +
@@ -222,9 +230,10 @@ export async function probeOpencodeQuota(
     platform: options?.platform,
   }
   const auth = probeOpencodeAuth(authOpts)
-  const goCredential = resolveOpencodeGoCredential(authOpts)
+  const goCredentials = resolveOpencodeGoCredentials(authOpts)
 
-  if (goCredential) {
+  let firstUnauthorized: { status: number; credential: OpencodeGoCredential } | null = null
+  for (const goCredential of goCredentials) {
     try {
       const headers: Record<string, string> = {
         Authorization: `Bearer ${goCredential.token}`,
@@ -256,19 +265,10 @@ export async function probeOpencodeQuota(
         })
         if (parsed) return parsed
       } else if (res.status === 401 || res.status === 403) {
-        const isExpired =
-          typeof goCredential.expiresAtMs === 'number' &&
-          goCredential.expiresAtMs > 0 &&
-          goCredential.expiresAtMs <= Date.now()
-        return {
-          runtimeId,
-          provider: 'OpenCode Go',
-          status: 'unauthorized',
-          message: isExpired
-            ? 'OpenCode 登录已过期，请执行 opencode auth login 重新登录'
-            : `OpenCode 认证失效 (HTTP ${res.status})，请重新登录`,
-          updatedAt,
+        if (!firstUnauthorized) {
+          firstUnauthorized = { status: res.status, credential: goCredential }
         }
+        continue
       } else if (res.status === 429) {
         const retryMs = parseRetryAfterMs(res.headers.get('retry-after'), updatedAt)
         const waitSec = retryMs !== null ? Math.max(1, Math.ceil(retryMs / 1000)) : null
@@ -283,7 +283,23 @@ export async function probeOpencodeQuota(
         }
       }
     } catch {
-      // Network or proxy error: fall through cleanly to CLI stats or unavailable status.
+      // Network or proxy error: try next candidate or fall through cleanly.
+    }
+  }
+
+  if (firstUnauthorized) {
+    const isExpired =
+      typeof firstUnauthorized.credential.expiresAtMs === 'number' &&
+      firstUnauthorized.credential.expiresAtMs > 0 &&
+      firstUnauthorized.credential.expiresAtMs <= Date.now()
+    return {
+      runtimeId,
+      provider: 'OpenCode Go',
+      status: 'unauthorized',
+      message: isExpired
+        ? 'OpenCode 登录已过期，请执行 opencode auth login 重新登录'
+        : `OpenCode 认证失效 (HTTP ${firstUnauthorized.status})，请重新登录`,
+      updatedAt,
     }
   }
 

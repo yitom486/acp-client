@@ -120,14 +120,31 @@ interface ParsedDbCredentials {
   hasAnyCredential: boolean
   hasGoCredential: boolean
   goCredential: OpencodeGoCredential | null
+  goCredentials: OpencodeGoCredential[]
   accountEmail?: string
   organization?: string
+}
+
+function isCredentialExpired(expiresAtMs: number | undefined, nowMs: number): boolean {
+  return typeof expiresAtMs === 'number' && expiresAtMs > 0 && expiresAtMs <= nowMs
+}
+
+function deduplicateCredentials(credentials: readonly OpencodeGoCredential[]): OpencodeGoCredential[] {
+  const seen = new Set<string>()
+  const unique: OpencodeGoCredential[] = []
+  for (const cred of credentials) {
+    const key = `${cred.token}\0${cred.workspaceId ?? ''}`
+    if (seen.has(key)) continue
+    seen.add(key)
+    unique.push(cred)
+  }
+  return unique
 }
 
 function readDbCredentials(dbPath: string): ParsedDbCredentials {
   const db = openSqliteReadonly(dbPath)
   if (!db) {
-    return { hasAnyCredential: false, hasGoCredential: false, goCredential: null }
+    return { hasAnyCredential: false, hasGoCredential: false, goCredential: null, goCredentials: [] }
   }
   try {
     let rows: Array<{ integration_id?: unknown; active?: unknown; value?: unknown }> = []
@@ -139,14 +156,19 @@ function readDbCredentials(dbPath: string): ParsedDbCredentials {
       rows = []
     }
 
+    const nowMs = Date.now()
     let accountEmail: string | undefined
     let organization: string | undefined
-    let keyCredential: OpencodeGoCredential | null = null
-    let oauthCredential: OpencodeGoCredential | null = null
+    const activeValidOauth: OpencodeGoCredential[] = []
+    const activeGoKeys: OpencodeGoCredential[] = []
+    const activeOpencodeKeys: OpencodeGoCredential[] = []
+    const activeExpiredOauth: OpencodeGoCredential[] = []
+    const inactiveCreds: OpencodeGoCredential[] = []
     let hasAnyCredential = false
 
     for (const row of rows) {
       const integrationId = typeof row.integration_id === 'string' ? row.integration_id.trim() : ''
+      const isActive = row.active === 1 || row.active === true
       const rawValue = typeof row.value === 'string' ? row.value : ''
       if (!rawValue) continue
       let parsed: Record<string, unknown> | null = null
@@ -175,20 +197,23 @@ function readDbCredentials(dbPath: string): ParsedDbCredentials {
 
       if (credType === 'key' && typeof parsed.key === 'string' && parsed.key.trim()) {
         hasAnyCredential = true
-        if ((integrationId === 'opencode-go' || integrationId === 'opencode') && !keyCredential) {
-          keyCredential = {
+        if (integrationId === 'opencode-go' || integrationId === 'opencode') {
+          const cred: OpencodeGoCredential = {
             source: 'sqlite-key',
             token: parsed.key.trim(),
             ...(orgId ? { workspaceId: orgId } : {}),
             ...(email ? { accountEmail: email } : {}),
             ...(orgName ? { organization: orgName } : {}),
           }
+          if (!isActive) inactiveCreds.push(cred)
+          else if (integrationId === 'opencode-go') activeGoKeys.push(cred)
+          else activeOpencodeKeys.push(cred)
         }
       } else if (credType === 'oauth' && typeof parsed.access === 'string' && parsed.access.trim()) {
         hasAnyCredential = true
-        if ((integrationId === 'opencode' || integrationId === 'opencode-go') && !oauthCredential) {
+        if (integrationId === 'opencode' || integrationId === 'opencode-go') {
           const expiresAtMs = typeof parsed.expires === 'number' && Number.isFinite(parsed.expires) ? parsed.expires : undefined
-          oauthCredential = {
+          const cred: OpencodeGoCredential = {
             source: 'sqlite-oauth',
             token: parsed.access.trim(),
             ...(orgId ? { workspaceId: orgId } : {}),
@@ -196,18 +221,30 @@ function readDbCredentials(dbPath: string): ParsedDbCredentials {
             ...(orgName ? { organization: orgName } : {}),
             ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
           }
+          if (!isActive) inactiveCreds.push(cred)
+          else if (isCredentialExpired(expiresAtMs, nowMs)) activeExpiredOauth.push(cred)
+          else activeValidOauth.push(cred)
         }
       } else if (typeof parsed.token === 'string' && parsed.token.trim()) {
         hasAnyCredential = true
       }
     }
 
-    // Prefer explicit opencode-go key, then active opencode OAuth session.
-    const goCredential = keyCredential ?? oauthCredential
+    // Prefer active OpenCode Console OAuth session (verified with /zen/go/v1/usage),
+    // then active API keys, then expired/inactive credentials as fallback candidates.
+    const goCredentials = deduplicateCredentials([
+      ...activeValidOauth,
+      ...activeGoKeys,
+      ...activeOpencodeKeys,
+      ...activeExpiredOauth,
+      ...inactiveCreds,
+    ])
+    const goCredential = goCredentials[0] ?? null
     return {
       hasAnyCredential,
       hasGoCredential: goCredential !== null,
       goCredential,
+      goCredentials,
       accountEmail,
       organization,
     }
@@ -220,64 +257,81 @@ function readDbCredentials(dbPath: string): ParsedDbCredentials {
   }
 }
 
-function readAuthJsonGoCredential(authPath: string): {
+function readAuthJsonGoCredentials(authPath: string): {
   hasAnyCredential: boolean
   goCredential: OpencodeGoCredential | null
+  goCredentials: OpencodeGoCredential[]
 } {
   try {
     const raw = readFileSync(authPath, 'utf8')
     const parsed = JSON.parse(raw) as unknown
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return { hasAnyCredential: false, goCredential: null }
+      return { hasAnyCredential: false, goCredential: null, goCredentials: [] }
     }
     const obj = parsed as Record<string, unknown>
     const hasAnyCredential = Object.keys(obj).length > 0
 
-    const readEntry = (key: string): OpencodeGoCredential | null => {
+    const readEntry = (key: string): { cred: OpencodeGoCredential; isOauth: boolean } | null => {
       const entry = obj[key]
       if (!entry || typeof entry !== 'object' || Array.isArray(entry)) return null
       const rec = entry as Record<string, unknown>
       if (rec.type === 'api' && typeof rec.key === 'string' && rec.key.trim()) {
-        return { source: 'auth-json', token: rec.key.trim() }
+        return { cred: { source: 'auth-json', token: rec.key.trim() }, isOauth: false }
       }
       if (rec.type === 'oauth' && typeof rec.access === 'string' && rec.access.trim()) {
         const expiresAtMs = typeof rec.expires === 'number' && Number.isFinite(rec.expires) ? rec.expires : undefined
         return {
-          source: 'auth-json',
-          token: rec.access.trim(),
-          ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+          cred: {
+            source: 'auth-json',
+            token: rec.access.trim(),
+            ...(expiresAtMs !== undefined ? { expiresAtMs } : {}),
+          },
+          isOauth: true,
         }
       }
       return null
     }
 
-    const goCredential = readEntry('opencode-go') ?? readEntry('opencode')
-    return { hasAnyCredential, goCredential }
+    const nowMs = Date.now()
+    const rawEntries = [readEntry('opencode'), readEntry('opencode-go')].filter(
+      (entry): entry is { cred: OpencodeGoCredential; isOauth: boolean } => entry !== null,
+    )
+    const oauthValid = rawEntries.filter((e) => e.isOauth && !isCredentialExpired(e.cred.expiresAtMs, nowMs)).map((e) => e.cred)
+    const apiKeys = rawEntries.filter((e) => !e.isOauth).map((e) => e.cred)
+    const oauthExpired = rawEntries.filter((e) => e.isOauth && isCredentialExpired(e.cred.expiresAtMs, nowMs)).map((e) => e.cred)
+    const goCredentials = deduplicateCredentials([...oauthValid, ...apiKeys, ...oauthExpired])
+    return { hasAnyCredential, goCredential: goCredentials[0] ?? null, goCredentials }
   } catch {
-    return { hasAnyCredential: false, goCredential: null }
+    return { hasAnyCredential: false, goCredential: null, goCredentials: [] }
   }
 }
 
-export function resolveOpencodeGoCredential(options?: OpencodeAuthProbeOptions): OpencodeGoCredential | null {
+export function resolveOpencodeGoCredentials(options?: OpencodeAuthProbeOptions): OpencodeGoCredential[] {
   const env = options?.env ?? process.env
-  const envGoKey = env.OPENCODE_GO_API_KEY?.trim() || env.OPENCODE_API_KEY?.trim()
+  const candidates: OpencodeGoCredential[] = []
 
   for (const dbPath of resolveOpencodeDbCandidates(options)) {
     if (!existsSync(dbPath)) continue
     const dbCreds = readDbCredentials(dbPath)
-    if (dbCreds.goCredential) return dbCreds.goCredential
+    candidates.push(...dbCreds.goCredentials)
   }
 
   for (const authPath of resolveOpencodeAuthCandidates(options)) {
     if (!existsSync(authPath)) continue
-    const fileCreds = readAuthJsonGoCredential(authPath)
-    if (fileCreds.goCredential) return fileCreds.goCredential
+    const fileCreds = readAuthJsonGoCredentials(authPath)
+    candidates.push(...fileCreds.goCredentials)
   }
 
-  if (envGoKey) {
-    return { source: 'env', token: envGoKey }
-  }
-  return null
+  const envGoKey = env.OPENCODE_GO_API_KEY?.trim()
+  if (envGoKey) candidates.push({ source: 'env', token: envGoKey })
+  const envOpencodeKey = env.OPENCODE_API_KEY?.trim()
+  if (envOpencodeKey) candidates.push({ source: 'env', token: envOpencodeKey })
+
+  return deduplicateCredentials(candidates)
+}
+
+export function resolveOpencodeGoCredential(options?: OpencodeAuthProbeOptions): OpencodeGoCredential | null {
+  return resolveOpencodeGoCredentials(options)[0] ?? null
 }
 
 export function probeOpencodeAuth(options?: OpencodeAuthProbeOptions): OpencodeAuthProbe {
@@ -294,7 +348,7 @@ export function probeOpencodeAuth(options?: OpencodeAuthProbeOptions): OpencodeA
     if (!existsSync(candidate)) continue
     authPath = candidate
     hasAuthFile = true
-    const parsed = readAuthJsonGoCredential(candidate)
+    const parsed = readAuthJsonGoCredentials(candidate)
     if (parsed.hasAnyCredential) authJsonHasCreds = true
     if (parsed.goCredential) authJsonHasGo = true
     break
@@ -302,7 +356,7 @@ export function probeOpencodeAuth(options?: OpencodeAuthProbeOptions): OpencodeA
 
   let dbPath: string | null = null
   let hasDbFile = false
-  let dbCreds: ParsedDbCredentials = { hasAnyCredential: false, hasGoCredential: false, goCredential: null }
+  let dbCreds: ParsedDbCredentials = { hasAnyCredential: false, hasGoCredential: false, goCredential: null, goCredentials: [] }
 
   for (const candidate of dbCandidates) {
     if (!existsSync(candidate)) continue

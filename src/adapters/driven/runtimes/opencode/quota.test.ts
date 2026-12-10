@@ -167,4 +167,104 @@ describe('opencode quota probe (OpenCode 2.x SQLite + Go Usage API)', () => {
     })
     expect(unavailable?.status).toBe('unavailable')
   })
+
+  it.skipIf(!canOpenNodeSqlite())(
+    'prefers active OAuth over stored Go API key and falls back across candidates on HTTP 401',
+    async () => {
+      const xdg = makeTempDir('opencode-multi-cred-')
+      const dataDir = join(xdg, 'opencode')
+      mkdirSync(dataDir, { recursive: true })
+      const dbPath = join(dataDir, 'opencode.db')
+
+      const { DatabaseSync } = createRequire(import.meta.url)(NODE_SQLITE_SPEC) as {
+        DatabaseSync: new (path: string) => { exec: (sql: string) => void; close: () => void }
+      }
+      const db = new DatabaseSync(dbPath)
+      db.exec(`
+        CREATE TABLE credential (
+          id TEXT PRIMARY KEY,
+          integration_id TEXT,
+          label TEXT NOT NULL,
+          value TEXT NOT NULL,
+          active INTEGER,
+          time_updated INTEGER NOT NULL
+        );
+      `)
+      const apiKeyValue = JSON.stringify({
+        type: 'key',
+        key: 'sk-go-key-only',
+      }).replace(/'/g, "''")
+      const oauthValue = JSON.stringify({
+        type: 'oauth',
+        access: 'oc_console_oauth_token',
+        expires: Date.now() + 3_600_000,
+        metadata: {
+          email: 'win@example.com',
+          orgName: 'Default',
+          orgID: 'wrk_win_1',
+        },
+      }).replace(/'/g, "''")
+      db.exec(
+        `INSERT INTO credential (id, integration_id, label, value, active, time_updated)
+         VALUES
+           ('cred_key', 'opencode-go', 'API key', '${apiKeyValue}', 1, 200),
+           ('cred_oauth', 'opencode', 'Default', '${oauthValue}', 1, 100);`,
+      )
+      db.close()
+
+      // Case 1: active OAuth is tried first and succeeds immediately without failing on Go API key
+      const seenAuth1: string[] = []
+      const quota1 = await probeOpencodeQuota({
+        runtimeId: 'opencode',
+        platform: 'linux',
+        env: { XDG_DATA_HOME: xdg },
+        home: makeTempDir('opencode-home-empty3-'),
+        fetchImpl: async (_url, init) => {
+          const auth = new Headers(init?.headers).get('authorization') ?? ''
+          seenAuth1.push(auth)
+          if (auth === 'Bearer oc_console_oauth_token') {
+            return new Response(
+              JSON.stringify({
+                usage: {
+                  rolling: { status: 'ok', percent: 10, resetsAt: '2026-12-10T20:00:00.000Z' },
+                },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            )
+          }
+          return new Response(null, { status: 401 })
+        },
+      })
+      expect(seenAuth1).toEqual(['Bearer oc_console_oauth_token'])
+      expect(quota1?.status).toBe('ok')
+      expect(quota1?.primaryWindow?.percentLeft).toBe(90)
+
+      // Case 2: if OAuth returns 401, automatically falls back to stored API key candidate
+      const seenAuth2: string[] = []
+      const quota2 = await probeOpencodeQuota({
+        runtimeId: 'opencode',
+        platform: 'linux',
+        env: { XDG_DATA_HOME: xdg },
+        home: makeTempDir('opencode-home-empty4-'),
+        fetchImpl: async (_url, init) => {
+          const auth = new Headers(init?.headers).get('authorization') ?? ''
+          seenAuth2.push(auth)
+          if (auth === 'Bearer sk-go-key-only') {
+            return new Response(
+              JSON.stringify({
+                usage: {
+                  rolling: { status: 'ok', percent: 35, resetsAt: '2026-12-10T20:00:00.000Z' },
+                },
+              }),
+              { status: 200, headers: { 'content-type': 'application/json' } },
+            )
+          }
+          return new Response(null, { status: 401 })
+        },
+      })
+      expect(seenAuth2).toEqual(['Bearer oc_console_oauth_token', 'Bearer sk-go-key-only'])
+      expect(quota2?.status).toBe('ok')
+      expect(quota2?.primaryWindow?.percentLeft).toBe(65)
+    },
+  )
 })

@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.5] - 2026-12-10
+
+### Fixed
+- **OpenCode quota credential resolution & 401 fallback**: Updated `resolveOpencodeGoCredentials` / `probeOpencodeQuota` to respect `credential.active`, prioritize active OpenCode Console OAuth sessions over stored Go API keys, iterate across remaining candidate credentials on HTTP 401/403 instead of failing on the first stored key, and support OpenCode v2.4.5 `stats --json` (`tokens` / `cost`) fields in CLI fallback.
+
 ## [0.4.4] - 2026-12-04
 
 ### Added

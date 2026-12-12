@@ -202,6 +202,8 @@ export interface AcpClientCallbacks {
 - `claude-native` 直接使用本机 Claude CLI 的 `stream-json` 协议。原生控制方法通过 `requestAgent('control/<subtype>', params)` 调用。
 - `claude-sdk` 使用官方 Claude Agent SDK。只在需要该运行时时执行 `npm install @anthropic-ai/claude-agent-sdk@^0.3.330`，然后设置 `runtime: 'claude-sdk'`。它是可选 peer，核心包的构建产物不包含 SDK。每个会话由独立的 SDK Query 管理。
 - `pi-native`（别名 `pi`）直连本机 `pi --mode rpc`，可透传 `pi/*` 命令。
+  - Pi 1.8.0 已验证。内置运行时加载临时扩展，握手检测到扩展后支持 `codeMode: "on"`，通过 Pi 原生 codemode 调用会话传入的 stdio MCP 工具。普通模式直接暴露工具。不会改写 Pi 用户配置，用户原有扩展和工具仍按 Pi 设置生效，避免与已有 MCP 服务重名。
+  - 同一连接同时只有一个活动会话。再次创建会话将启动 Pi 新会话，旧句柄不再可用。并发任务使用独立客户端。会话授权仅通过私有临时文件传递，应用后删除。模型支持图片不代表可以直接接收视频。
 
 原生运行时可通过 `createSession({ nativeOptions })` 接收厂商的启动选项。Codex 使用 App Server 的线程选项，例如 `dynamicTools`。Claude SDK 使用 `query()` 的选项，例如 `model`、`hooks` 和 `outputFormat`。函数和进程内 MCP 工具使用 JavaScript SDK 入口传入。
 

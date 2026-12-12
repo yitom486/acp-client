@@ -11,6 +11,7 @@ import {
   type SdkRequestActivityController,
   type SdkRequestActivityOptions,
 } from '../../../ports'
+import { launchPi, piToolsFor } from './pi-session-tools'
 import { NdjsonGuardTransform } from './ndjson-guard-transform'
 import { createSdkRequestActivityController } from './sdk-client'
 
@@ -105,7 +106,11 @@ function extractPromptText(params: Record<string, unknown>): string {
  */
 export function createPiJsonlRpcTransport(): AgentTransportPort {
   return {
+    launch: launchPi,
     connect({ process: managedProcess, handlers }): AgentTransportConnection {
+      const tools = piToolsFor(managedProcess)
+      let opened = false
+      let opening = false
       const child = managedProcess.rawHandle as ChildProcessWithoutNullStreams | undefined
       if (!child) {
         throw new Error('PiJsonlRpcTransport requires a Node ChildProcess handle')
@@ -377,6 +382,7 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
         options?: SdkRequestActivityOptions,
       ): Promise<{ stopReason: string }> => {
         const sessionId = asString(params.sessionId) ?? activeSessionId
+        if (opening || sessionId !== activeSessionId) throw new Error('Pi session is no longer active')
         if (activeTurn) {
           throw new Error(`Pi session ${sessionId} already has an active turn`)
         }
@@ -494,7 +500,9 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
             models = parsePiModels(modelsRes)
             const rawCommands = asRecord(commandsRes)?.commands
             if (Array.isArray(rawCommands) && rawCommands.length > 0) {
+              if (tools) tools.available = rawCommands.some(c => asRecord(c)?.name === tools.command)
               const availableCommands = rawCommands
+                .filter(c => asRecord(c)?.name !== tools?.command)
                 .map((c) => {
                   const r = asRecord(c)
                   const name = asString(r?.name)
@@ -514,6 +522,7 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
               authMethods: [],
               agentInfo: { name: 'pi-rpc' },
               agentCapabilities: {
+                ...(tools?.available ? { _meta: { toolsMode: { values: ['native', 'ptc'] } } } : {}),
                 loadSession: false,
                 sessionCapabilities: {},
                 promptCapabilities: { image: true, audio: false, embeddedContext: true },
@@ -524,12 +533,31 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
           }
 
           if (method === 'session/new' || method === 'session/resume' || method === 'session/load') {
+            if (opening || activeTurn) throw new Error('Pi session is busy')
+            opening = true
+            try {
+              if (opened) {
+                const result = await sendCommand('new_session', {}, options?.timeoutMs)
+                if (result.cancelled === true) throw new Error('Pi session switch cancelled')
+                // Invalidate old handles even if reading the new state fails.
+                activeSessionId = randomUUID()
+                const state = await sendCommand('get_state', {}, options?.timeoutMs)
+                activeSessionId = asString(state.sessionId) ?? asString(state.sessionFile) ?? activeSessionId
+              }
+              opened = true
+              await tools?.open(rec, message => sendCommand('prompt', { message }, options?.timeoutMs))
+            } finally {
+              opening = false
+            }
             return {
               sessionId: activeSessionId,
               configOptions: buildPiConfigOptions(models, currentModel, currentEffort),
             } as T
           }
 
+          if (method.startsWith('session/') && (opening || (rec.sessionId && rec.sessionId !== activeSessionId))) {
+            throw new Error('Pi session is no longer active')
+          }
           if (method === 'session/set_config_option') {
             const configId = asString(rec.configId)
             const value = typeof rec.value === 'string' ? rec.value : undefined
@@ -592,8 +620,9 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
           })
         },
 
-        async notify(method: string): Promise<void> {
-          if (method === 'session/cancel') {
+        async notify(method: string, params?: unknown): Promise<void> {
+          const sessionId = asString(asRecord(params)?.sessionId)
+          if (method === 'session/cancel' && !opening && (!sessionId || sessionId === activeSessionId)) {
             await sendCommand('abort', {}, 5_000).catch(() => undefined)
           }
         },

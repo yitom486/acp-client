@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.6] - 2026-12-12
+
+### Added
+- The built-in `pi-native` runtime now loads a temporary Pi extension to enable `codeMode: "on"` and register session-scoped stdio MCP servers. Native mode exposes these tools directly. Neither mode changes Pi's saved configuration.
+
+### Fixed
+- Opening another session on the same Pi connection starts a fresh conversation and clears prior tool registrations. Stale handles cannot send prompts or cancel the new session. Use separate clients for concurrent Pi sessions.
+
 ## [0.4.5] - 2026-12-10
 
 ### Fixed

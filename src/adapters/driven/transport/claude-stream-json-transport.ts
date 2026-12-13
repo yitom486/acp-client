@@ -39,6 +39,8 @@ interface ActiveTurnState {
   streamedTextInTurn: boolean
   streamedThoughtInTurn: boolean
   emittedToolIds: Set<string>
+  /** Latest top-level assistant message's single-step context window usage (avoids multi-tool result.usage inflation). */
+  lastAssistantContextTokens?: number
   resolve: (result: { stopReason: string; result?: unknown }) => void
   reject: (error: Error) => void
   activity?: SdkRequestActivityController
@@ -594,13 +596,19 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
             return
           }
           if (frame.subtype === 'compact_boundary' || frame.status === 'compacting') {
+            const completed = frame.subtype === 'compact_boundary'
+            const message = completed
+              ? 'Context compaction completed.'
+              : 'Compacting conversation context...'
             emitUpdate(sessionId, {
               sessionUpdate: 'provider_notice',
               kind: 'info',
-              message:
-                frame.subtype === 'compact_boundary'
-                  ? 'Context compaction completed.'
-                  : 'Compacting conversation context...',
+              message,
+            })
+            emitUpdate(sessionId, {
+              sessionUpdate: 'compaction_update',
+              status: completed ? 'completed' : 'in_progress',
+              ...(completed ? { summaryText: message } : {}),
             })
             return
           }
@@ -656,6 +664,17 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
 
         if (type === 'assistant') {
           const message = asRecord(frame.message)
+          if (activeTurn && !frame.parent_tool_use_id) {
+            const msgUsage = asRecord(message?.usage)
+            const stepInput = typeof msgUsage?.input_tokens === 'number' ? msgUsage.input_tokens : 0
+            const stepOutput = typeof msgUsage?.output_tokens === 'number' ? msgUsage.output_tokens : 0
+            const stepCacheRead = typeof msgUsage?.cache_read_input_tokens === 'number' ? msgUsage.cache_read_input_tokens : 0
+            const stepCacheCreate = typeof msgUsage?.cache_creation_input_tokens === 'number' ? msgUsage.cache_creation_input_tokens : 0
+            const stepTotal = stepInput + stepOutput + stepCacheRead + stepCacheCreate
+            if (stepTotal > 0) {
+              activeTurn.lastAssistantContextTokens = stepTotal
+            }
+          }
           const content = message?.content
           if (!Array.isArray(content)) return
           for (const rawBlock of content) {
@@ -733,7 +752,9 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
             }
           }
           if (inputTokens !== undefined || outputTokens !== undefined || costUsd !== undefined) {
-            const usedTokens = (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
+            const usedTokens =
+              activeTurn?.lastAssistantContextTokens ??
+              (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
             emitUpdate(sessionId, {
               sessionUpdate: 'context_usage',
               usedTokens,
@@ -947,7 +968,6 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
                 },
                 promptCapabilities: {
                   image: true,
-                  audio: false,
                   embeddedContext: true,
                 },
                 mcpCapabilities: {
@@ -1157,6 +1177,8 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
 
       return {
         endpoint,
+        // This RPC encoder has no audio block. Do not infer the model's modalities from that.
+        audioInputFor: () => 'transport-unavailable',
         close() {
           settleClosed(new Error('Claude stream-json transport closed'))
           try {

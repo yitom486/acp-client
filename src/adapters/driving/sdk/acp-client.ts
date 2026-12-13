@@ -78,6 +78,11 @@ export class AcpSessionHandle {
     public readonly modes?: AcpSessionModes,
   ) {}
 
+  /** Live view, including model switches on this session only. */
+  get capabilities(): AcpAgentCapabilities {
+    return this.client.capabilitiesFor(this.sessionId)
+  }
+
   async prompt(promptText: string, options?: AcpPromptOptions): Promise<Result<unknown, AppError>> {
     return this.client.promptSession(this.sessionId, promptText, options)
   }
@@ -184,6 +189,10 @@ export class AcpClient {
   /** Effective capabilities (declared upper bounds narrowed by initialize response when connected). */
   get capabilities(): AcpAgentCapabilities {
     return this.engine.capabilities
+  }
+
+  capabilitiesFor(sessionId: string): AcpAgentCapabilities {
+    return this.engine.capabilitiesFor(sessionId)
   }
 
   authenticate(methodId: string): Promise<Result<void, AppError>> {

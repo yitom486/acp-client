@@ -57,7 +57,7 @@ export const claudeRuntimePlugin: AcpRuntimePlugin = {
     args: ['-y', `${CLAUDE_ACP_NPM_PACKAGE}@latest`],
     requiredEnvKeys: ['ANTHROPIC_API_KEY'],
     supportTier: 'tier2-contract',
-    verifiedVersions: ['0.91.0'],
+    verifiedVersions: ['0.117.1', '0.91.0'],
   },
   auth: {
     probeAuth: () => probeClaudeAuth(),
@@ -70,7 +70,7 @@ export const claudeRuntimePlugin: AcpRuntimePlugin = {
       strategy: 'native-session',
       configHome: 'CLAUDE_CONFIG_DIR',
     },
-    supportedBridgeVersions: ['0.91.0'],
+    supportedBridgeVersions: ['0.117.1', '0.91.0'],
     prepareOverlay: async ({ directory }) => {
       const prep = prepareCompatibilityResources(directory, 'native-session-version-not-verified')
       return { ...prep, report: { ...prep.report, rulesPrepared: !!readAppRulesText(directory) } }

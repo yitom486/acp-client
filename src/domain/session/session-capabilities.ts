@@ -35,6 +35,8 @@ export function parseMcpHttpSupported(caps: Record<string, unknown>): boolean {
   return mcpCaps?.http === true
 }
 
+export type AudioPromptSupport = 'supported' | 'unsupported' | 'unknown' | 'transport-unavailable'
+
 export type AcpSteeringMode = 'inject' | 'queue'
 export type AcpForkMode = 'checkpoint' | 'tip' | false
 export type AcpApprovalEnforcement = 'provider' | 'host'
@@ -53,6 +55,8 @@ export interface AcpAgentCapabilities {
   mcpHttp: boolean
   imagePrompts: boolean
   audioPrompts: boolean
+  /** Prefer this state over the legacy boolean when deciding whether to try audio. */
+  audioPromptSupport?: AudioPromptSupport
   embeddedContext: boolean
   steering: AcpSteeringMode
   compaction: boolean
@@ -86,6 +90,7 @@ export function resolveDeclaredCapabilities(
   return {
     ...DEFAULT_DECLARED_CAPABILITIES,
     ...declared,
+    audioPromptSupport: declared?.audioPrompts === false ? 'unsupported' : 'unknown',
   }
 }
 
@@ -103,6 +108,8 @@ export function narrowAgentCapabilities(
     return upper
   }
   const promptCaps = parsePromptCapabilities(agentCapabilities)
+  const audioPromptSupport = !upper.audioPrompts || promptCaps.audio === false
+    ? 'unsupported' : promptCaps.audio === true ? 'supported' : 'unknown'
   return {
     ...upper,
     loadSession: upper.loadSession && parseLoadSessionSupported(agentCapabilities),
@@ -112,7 +119,8 @@ export function narrowAgentCapabilities(
     deleteSession: upper.deleteSession && hasSessionCapability(agentCapabilities, 'delete'),
     mcpHttp: upper.mcpHttp && parseMcpHttpSupported(agentCapabilities),
     imagePrompts: upper.imagePrompts && promptCaps.image === true,
-    audioPrompts: upper.audioPrompts && promptCaps.audio === true,
+    audioPrompts: audioPromptSupport === 'supported',
+    audioPromptSupport,
     embeddedContext: upper.embeddedContext && promptCaps.embeddedContext === true,
   }
 }
@@ -125,7 +133,7 @@ export function parsePromptCapabilities(caps: Record<string, unknown>): AcpPromp
   if (!raw) return {}
   return {
     image: raw.image === true,
-    audio: raw.audio === true,
+    ...(typeof raw.audio === 'boolean' ? { audio: raw.audio } : {}),
     embeddedContext: raw.embeddedContext === true,
   }
 }

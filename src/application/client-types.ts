@@ -40,11 +40,15 @@ export interface AcpPromptOptions {
   images?: Array<{ mimeType: string; data: string }>
   /** Full ACP v1 ContentBlock entries (`text`, `image`, `audio`, `resource_link`, `resource`). */
   blocks?: AcpPromptContentBlock[]
+  /** Caller-provided transcript for all audio blocks, only used if direct audio is unavailable. */
+  audioFallbackText?: string
 }
 
 export interface AcpSteerOptions {
   images?: Array<{ mimeType: string; data: string }>
   blocks?: AcpPromptContentBlock[]
+  /** Caller-provided transcript for all audio blocks, only used if direct audio is unavailable. */
+  audioFallbackText?: string
 }
 
 export interface AcpForkSessionOptions {

@@ -305,11 +305,52 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
           return
         }
 
+        if (type === 'auto_compaction_start' || type === 'auto_compaction_end') {
+          const isStart = type === 'auto_compaction_start'
+          const resultObj = asRecord(frame.result)
+          const summaryText = asString(resultObj?.summary) ?? asString(frame.summary)
+          const errMsg = asString(frame.errorMessage) ?? asString(frame.error)
+          const failed = !isStart && (frame.aborted === true || Boolean(errMsg))
+          emitUpdate(sessionId, {
+            sessionUpdate: 'compaction_update',
+            status: isStart ? 'in_progress' : failed ? 'failed' : 'completed',
+            ...(summaryText ? { summaryText } : {}),
+            ...(failed && errMsg ? { error: errMsg } : {}),
+          })
+          return
+        }
+
         if (type === 'message_end') {
           const msg = asRecord(frame.message)
           const stop = asString(msg?.stopReason)
           if (activeTurn && stop) {
             activeTurn.stopReason = stop === 'aborted' ? 'cancelled' : stop === 'error' ? 'refusal' : 'end_turn'
+          }
+          const usage = asRecord(msg?.usage)
+          if (usage) {
+            const inputTokens = typeof usage.input === 'number' ? usage.input : typeof usage.inputTokens === 'number' ? usage.inputTokens : undefined
+            const outputTokens = typeof usage.output === 'number' ? usage.output : typeof usage.outputTokens === 'number' ? usage.outputTokens : undefined
+            const cachedReadTokens = typeof usage.cacheRead === 'number' ? usage.cacheRead : typeof usage.cachedReadTokens === 'number' ? usage.cachedReadTokens : undefined
+            const cachedWriteTokens = typeof usage.cacheWrite === 'number' ? usage.cacheWrite : typeof usage.cachedWriteTokens === 'number' ? usage.cachedWriteTokens : undefined
+            const totalTokens = typeof usage.totalTokens === 'number' ? usage.totalTokens : undefined
+            const usedTokens =
+              totalTokens ??
+              (inputTokens !== undefined || outputTokens !== undefined || cachedReadTokens !== undefined || cachedWriteTokens !== undefined
+                ? (inputTokens ?? 0) + (outputTokens ?? 0) + (cachedReadTokens ?? 0) + (cachedWriteTokens ?? 0)
+                : undefined)
+            const costObj = asRecord(usage.cost)
+            const costUsd = typeof costObj?.total === 'number' ? costObj.total : typeof usage.costUsd === 'number' ? usage.costUsd : undefined
+            if (usedTokens !== undefined || costUsd !== undefined) {
+              emitUpdate(sessionId, {
+                sessionUpdate: 'context_usage',
+                ...(usedTokens !== undefined ? { usedTokens } : {}),
+                ...(inputTokens !== undefined ? { inputTokens } : {}),
+                ...(outputTokens !== undefined ? { outputTokens } : {}),
+                ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
+                ...(cachedWriteTokens !== undefined ? { cachedWriteTokens } : {}),
+                ...(costUsd !== undefined ? { costUsd } : {}),
+              })
+            }
           }
           return
         }
@@ -525,7 +566,7 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
                 ...(tools?.available ? { _meta: { toolsMode: { values: ['native', 'ptc'] } } } : {}),
                 loadSession: false,
                 sessionCapabilities: {},
-                promptCapabilities: { image: true, audio: false, embeddedContext: true },
+                promptCapabilities: { image: true, embeddedContext: true },
                 mcpCapabilities: { http: false },
               },
             }
@@ -589,11 +630,36 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
 
           if (method === 'session/compact') {
             const instructions = asString(rec.instructions)
-            return (await sendCommand(
-              'compact',
-              instructions ? { customInstructions: instructions } : {},
-              options?.timeoutMs,
-            )) as T
+            const sessionId = asString(rec.sessionId) ?? activeSessionId
+            const compactionId = `pi-compact-${Date.now()}`
+            emitUpdate(sessionId, {
+              sessionUpdate: 'compaction_update',
+              compactionId,
+              status: 'in_progress',
+            })
+            try {
+              const res = await sendCommand(
+                'compact',
+                instructions ? { customInstructions: instructions } : {},
+                options?.timeoutMs,
+              )
+              const summaryText = asString(asRecord(res)?.summary)
+              emitUpdate(sessionId, {
+                sessionUpdate: 'compaction_update',
+                compactionId,
+                status: 'completed',
+                ...(summaryText ? { summaryText } : {}),
+              })
+              return res as T
+            } catch (error) {
+              emitUpdate(sessionId, {
+                sessionUpdate: 'compaction_update',
+                compactionId,
+                status: 'failed',
+                error: error instanceof Error ? error.message : String(error),
+              })
+              throw error
+            }
           }
 
           if (method === 'session/close') {
@@ -636,6 +702,8 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
 
       return {
         endpoint,
+        // This RPC encoder has no audio block. Do not infer the model's modalities from that.
+        audioInputFor: () => 'transport-unavailable',
         close() {
           settleClosed(new Error('Pi JSONL-RPC transport closed'))
           try {

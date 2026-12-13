@@ -329,6 +329,7 @@ export function classifyAntigravityError(
 }
 
 export const antigravityCliDialect: RuntimeDialectCapability = {
+  compactCommand: '/compact',
   extensionNotifications: {
     'antigravity/session/child_update': childSessionUpdate,
   },

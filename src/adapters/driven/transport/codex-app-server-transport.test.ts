@@ -35,12 +35,14 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
           {
             model: 'gpt-5.4',
             displayName: 'GPT-5.4',
+            inputModalities: ['text', 'image'],
             isDefault: true,
             supportedReasoningEfforts: [{ reasoningEffort: 'low' }, { reasoningEffort: 'high' }],
           },
           {
             model: 'gpt-5.4-mini',
             displayName: 'GPT-5.4 Mini',
+            inputModalities: ['text', 'audio'],
             supportedReasoningEfforts: ['low', 'medium'],
           },
         ],
@@ -135,8 +137,11 @@ describe('CodexAppServerTransport & codexNativeRuntimePlugin (real stdio end-to-
       if (!opened.ok) return
       expect(opened.value.sessionId).toBe('thr-1')
 
+      expect(client.capabilities.audioPromptSupport).toBe('unsupported')
+      expect(opened.value.capabilities.audioPromptSupport).toBe('unsupported')
       const updatedConfig = await client.setSessionConfigOption('thr-1', 'model', 'gpt-5.4-mini')
       expect(updatedConfig.ok).toBe(true)
+      expect(opened.value.capabilities.audioPromptSupport).toBe('supported')
 
       const prompted = await opened.value.prompt('Say hello')
       expect(prompted.ok).toBe(true)
@@ -164,6 +169,15 @@ describe('CodexAppServerTransport & codexNativeRuntimePlugin (real stdio end-to-
       expect(events).toContainEqual(
         expect.objectContaining({ type: 'message_delta', role: 'agent', text: 'Hello from native Codex!' }),
       )
+
+      const sibling = await opened.value.fork()
+      expect(sibling.ok).toBe(true)
+      if (!sibling.ok) return
+      expect(sibling.value.capabilities.audioPromptSupport).toBe('supported')
+      expect((await sibling.value.setConfigOption('model', 'gpt-5.4')).ok).toBe(true)
+      expect(sibling.value.capabilities.audioPromptSupport).toBe('unsupported')
+      expect(opened.value.capabilities.audioPromptSupport).toBe('supported')
+      expect(client.capabilities.audioPromptSupport).toBe('unknown')
 
       // Native codex app-server RPC passthrough (e.g. thread/fork) works directly.
       const forked = await client.requestAgent('thread/fork', { threadId: 'thr-1' })
@@ -380,6 +394,150 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
         effort: 'low',
         serviceTier: 'default',
       })
+    } finally {
+      await client.disconnect()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('advertises audio capability from model/list, forwards audio blocks, and redacts inline base64 in MCP tool telemetry', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-codex-media-'))
+    const scriptPath = join(dir, 'mock-codex-media.cjs')
+    const mockScript = `
+const readline = require('node:readline');
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n');
+let capturedInput = null;
+const hugeB64 = 'A'.repeat(4096);
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  let frame;
+  try { frame = JSON.parse(line); } catch { return; }
+  if (frame.id === undefined) return;
+  const reply = (result) => send({ id: frame.id, result });
+  switch (frame.method) {
+    case 'initialize':
+      return reply({ serverInfo: { name: 'codex-app-server', version: '0.177.1' } });
+    case 'model/list':
+      return reply({
+        data: [
+          { model: 'gpt-6.3-astra', displayName: 'GPT-6.3-Astra', isDefault: true, inputModalities: ['text', 'image', 'audio'] },
+          { model: 'text-only', inputModalities: ['text'] },
+          { model: 'unspecified' },
+        ],
+      });
+    case 'account/read':
+      return reply({ account: { id: 'acc-1' }, requiresOpenaiAuth: false });
+    case 'thread/start':
+      return reply({ thread: { id: 'thr-media' }, model: 'gpt-6.3-astra' });
+    case 'turn/start': {
+      capturedInput = frame.params.input;
+      reply({ turn: { id: 'turn-media', status: 'inProgress' } });
+      send({ method: 'turn/started', params: { threadId: 'thr-media', turn: { id: 'turn-media', status: 'inProgress' } } });
+      send({
+        method: 'item/completed',
+        params: {
+          threadId: 'thr-media',
+          item: {
+            id: 'mcp-1',
+            type: 'mcpToolCall',
+            server: 'dawnsight',
+            tool: 'dawnsight_capture_audio_clip',
+            arguments: { startMs: 0, endMs: 2000 },
+            status: 'completed',
+            result: {
+              content: [
+                { type: 'text', text: 'audio ok' },
+                { type: 'audio', mimeType: 'audio/mpeg', data: hugeB64 },
+                { type: 'resource', resource: { uri: 'dawnsight://clip/1/0-2000.mp4', mimeType: 'video/mp4', blob: hugeB64 } },
+              ],
+            },
+          },
+        },
+      });
+      send({ method: 'turn/completed', params: { threadId: 'thr-media', turn: { id: 'turn-media', status: 'completed' } } });
+      return;
+    }
+    case 'debug/input':
+      return reply({ input: capturedInput });
+    default:
+      return reply({});
+  }
+});
+`
+    writeFileSync(scriptPath, mockScript, 'utf8')
+    const rawUpdates: Array<Record<string, unknown>> = []
+    const client = new AcpClient({
+      runtime: {
+        ...codexNativeRuntimePlugin,
+        manifest: {
+          ...codexNativeRuntimePlugin.manifest,
+          command: process.execPath,
+          args: [scriptPath],
+        },
+      },
+      workspaceRoot: dir,
+      dataDir: join(dir, 'data'),
+      callbacks: {
+        onSessionUpdate: (payload) => rawUpdates.push(payload),
+      },
+    })
+
+    try {
+      const connected = await client.connect()
+      expect(connected.ok).toBe(true)
+      if (!connected.ok) return
+      expect(connected.value.init.agentCapabilities?.promptCapabilities?.audio).toBe(true)
+
+      const opened = await client.createSession({ cwd: dir })
+      expect(opened.ok).toBe(true)
+      if (!opened.ok) return
+
+      const promptRes = await opened.value.prompt('', {
+        blocks: [
+          { type: 'text', text: 'Listen' },
+          { type: 'audio', mimeType: 'audio/mpeg', data: 'SUQz' },
+        ],
+      })
+      expect(promptRes.ok).toBe(true)
+
+      const debug = await client.requestAgent<{ input: Array<Record<string, unknown>> }>('debug/input', {})
+      expect(debug.ok).toBe(true)
+      if (!debug.ok) return
+      expect(debug.value.input).toEqual([
+        { type: 'text', text: 'Listen' },
+        { type: 'audio', url: 'data:audio/mpeg;base64,SUQz' },
+      ])
+
+      const session = opened.value
+      const audio = { type: 'audio' as const, mimeType: 'audio/mpeg', data: 'SUQz' }
+      expect(session.capabilities.audioPromptSupport).toBe('supported')
+      expect((await session.setConfigOption('model', 'text-only')).ok).toBe(true)
+      expect(session.capabilities.audioPromptSupport).toBe('unsupported')
+      expect(await session.prompt('', { blocks: [audio] })).toMatchObject({
+        ok: false, error: { code: 'ACP_UNSUPPORTED' },
+      })
+      expect((await session.prompt('', {
+        blocks: [audio, audio, { type: 'text', text: 'after' }], audioFallbackText: 'transcript',
+      })).ok).toBe(true)
+      expect(await client.requestAgent('debug/input', {})).toEqual({
+        ok: true, value: { input: [{ type: 'text', text: 'transcript' }, { type: 'text', text: 'after' }] },
+      })
+      expect((await session.setConfigOption('model', 'unspecified')).ok).toBe(true)
+      expect(session.capabilities.audioPromptSupport).toBe('unknown')
+      expect((await session.prompt('', { blocks: [audio] })).ok).toBe(true)
+      expect(await client.requestAgent('debug/input', {})).toEqual({
+        ok: true, value: { input: [{ type: 'audio', url: 'data:audio/mpeg;base64,SUQz' }] },
+      })
+
+      const toolUpdate = rawUpdates
+        .map((entry) => entry.update as Record<string, unknown> | undefined)
+        .find((u) => u?.sessionUpdate === 'tool_call_update' && u?.toolCallId === 'mcp-1')
+      expect(toolUpdate).toBeDefined()
+      expect((toolUpdate?.rawInput as Record<string, unknown>)?.result).toBeUndefined()
+      expect((toolUpdate?.rawInput as Record<string, unknown>)?.arguments).toEqual({ startMs: 0, endMs: 2000 })
+      const serialized = JSON.stringify(toolUpdate?.rawOutput)
+      expect(serialized).not.toContain('A'.repeat(2000))
+      expect(serialized).toContain('audio/mpeg base64 omitted from telemetry: 4096 chars')
+      expect(serialized).toContain('video/mp4 base64 omitted from telemetry: 4096 chars')
     } finally {
       await client.disconnect()
       rmSync(dir, { recursive: true, force: true })

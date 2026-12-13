@@ -58,7 +58,7 @@ async function loadClaudeAgentSdk(): Promise<ClaudeAgentSdkModule> {
     }
     return sdk
   } catch (error) {
-    throw new Error(`Claude Agent SDK could not be loaded. Install ${sdkPackage}@^0.3.330 to use claude-sdk.`, { cause: error })
+    throw new Error(`Claude Agent SDK could not be loaded. Install ${sdkPackage}@^0.3.346 to use claude-sdk.`, { cause: error })
   }
 }
 
@@ -84,6 +84,8 @@ interface ClaudeTurn {
   streamed: Set<string>
   tools: Set<string>
   userMessageId?: string
+  /** Latest top-level assistant message's single-step context window usage (avoids multi-tool result.usage inflation). */
+  lastAssistantContextTokens?: number
 }
 
 interface ClaudeSession {
@@ -222,7 +224,19 @@ export function createClaudeAgentSdkTransport(
           return
         }
         if (frame.type === 'user' || frame.type === 'assistant') {
-          const content = record(frame.message).content
+          const msg = record(frame.message)
+          if (frame.type === 'assistant' && turn && !parent) {
+            const msgUsage = record(msg.usage)
+            const stepInput = typeof msgUsage.input_tokens === 'number' ? msgUsage.input_tokens : 0
+            const stepOutput = typeof msgUsage.output_tokens === 'number' ? msgUsage.output_tokens : 0
+            const stepCacheRead = typeof msgUsage.cache_read_input_tokens === 'number' ? msgUsage.cache_read_input_tokens : 0
+            const stepCacheCreate = typeof msgUsage.cache_creation_input_tokens === 'number' ? msgUsage.cache_creation_input_tokens : 0
+            const stepTotal = stepInput + stepOutput + stepCacheRead + stepCacheCreate
+            if (stepTotal > 0) {
+              turn.lastAssistantContextTokens = stepTotal
+            }
+          }
+          const content = msg.content
           if (typeof content === 'string') {
             if (frame.type === 'user' && replay) messageDelta('user', content)
             return
@@ -257,6 +271,15 @@ export function createClaudeAgentSdkTransport(
           const state = frame.subtype === 'task_notification' ? frame.status : 'working'
           update(sessionId, { sessionUpdate: 'subagent_update', agentId: frame.task_id, state,
             summary: frame.summary ?? frame.description }, replay)
+        } else if (frame.type === 'system' && (frame.subtype === 'compact_boundary' || frame.status === 'compacting')) {
+          const completed = frame.subtype === 'compact_boundary'
+          const message = completed ? 'Context compaction completed.' : 'Compacting conversation context...'
+          update(sessionId, { sessionUpdate: 'provider_notice', kind: 'info', message }, replay)
+          update(sessionId, {
+            sessionUpdate: 'compaction_update',
+            status: completed ? 'completed' : 'in_progress',
+            ...(completed ? { summaryText: message } : {}),
+          }, replay)
         } else if (frame.type === 'result' && session) {
           const usage = record(frame.usage)
           const inputTokens = typeof usage.input_tokens === 'number' ? usage.input_tokens : undefined
@@ -273,9 +296,10 @@ export function createClaudeAgentSdkTransport(
             }
           }
           const usedTokens =
-            inputTokens !== undefined || outputTokens !== undefined
+            turn?.lastAssistantContextTokens ??
+            (inputTokens !== undefined || outputTokens !== undefined
               ? (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
-              : undefined
+              : undefined)
           update(sessionId, {
             sessionUpdate: 'context_usage',
             ...(usedTokens !== undefined ? { usedTokens } : {}),
@@ -702,7 +726,7 @@ export function createClaudeAgentSdkTransport(
         },
         createActivityController: createSdkRequestActivityController,
       }
-      return { endpoint, releaseSession: closeSession, close: () => lifetime.abort() }
+      return { endpoint, audioInputFor: () => 'transport-unavailable', releaseSession: closeSession, close: () => lifetime.abort() }
     },
   }
 }

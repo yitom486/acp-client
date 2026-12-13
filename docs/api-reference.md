@@ -112,6 +112,8 @@ Antigravity CLI 使用运行时 `antigravity-cli`。终端登录可执行 `agy a
 #### `prompt(text: string, options?: AcpPromptOptions): Promise<Result<unknown, AppError>>`
 向当前会话发送提示词或用户输入。默认启用基于活动的静默超时（`idleTimeoutMs` 默认 `300_000`，持续收到 `session/update`、FS 读写、终端输出会自动重置，等待用户审批或表单提问期间暂停；仅超静默上限返回 `ACP_TIMEOUT`）。若显式传入旧参数 `timeoutMs`（且未传 `idleTimeoutMs`），仍按硬性总时长上限兼容执行。
 - `options.images?: Array<{ mimeType: string; data: string }>`：向后兼容的图片快捷入口。
+- 发送音频前可读取 `session.capabilities.audioPromptSupport`，切换模型后重新读取。`supported` 表示已声明支持，`unknown` 表示缺少声明，仍可显式发送音频。旧字段 `audioPrompts` 为 false 时应结合新字段判断。
+- `unsupported` 表示模型或配置明确不支持，`transport-unavailable` 表示当前适配器无法转发音频块。这两种情况下，`prompt` 和 `steer` 可用 `options.audioFallbackText` 在首个音频位置插入一次调用方提供的整段转写，省略所有音频块。未提供有效转写则返回 `ACP_UNSUPPORTED`。SDK 不会自动转写或重发请求。MCP 工具返回的音频独立处理。
 - `options.blocks?: AcpPromptContentBlock[]`：完整 ACP v1 `ContentBlock` 数组，支持 `text`、`image`、`audio`、`resource_link` 与 `resource`（内嵌文本或 base64 二进制）。当 `text` 为空字符串且提供了 `blocks` 或 `images` 时，不会额外插入空文本块。
 
 #### `setConfigOption(configId: string, value: string | boolean): Promise<Result<unknown, AppError>>`

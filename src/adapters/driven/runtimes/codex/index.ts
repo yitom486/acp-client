@@ -72,14 +72,14 @@ export const codexRuntimePlugin: AcpRuntimePlugin = {
     args: ['-y', `${CODEX_ACP_NPM_PACKAGE}@latest`],
     requiredEnvKeys: ['OPENAI_API_KEY', 'CODEX_API_KEY'],
     supportTier: 'tier1-verified',
-    verifiedVersions: ['2.2.2'],
+    verifiedVersions: ['2.14.0', '2.2.2'],
   },
   auth: {
     probeAuth: () => probeCodexAuth(),
   },
   resources: {
     capability: { entry: 'CODEX_CONFIG', strategy: 'native-overlay', configHome: 'CODEX_HOME' },
-    supportedBridgeVersions: ['2.2.2'],
+    supportedBridgeVersions: ['2.14.0', '2.2.2'],
     sessionConfigLayout: {
       kind: 'simple-config',
       rulesFileName: 'AGENTS.md',

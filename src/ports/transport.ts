@@ -5,6 +5,7 @@ import type {
   AcpHostCapabilities,
   AcpPermissionOutcome,
 } from '../domain/contracts'
+import type { AudioPromptSupport } from '../domain/session/session-capabilities'
 import type { AcpNormalizedPermissionRequest } from '../domain/session/permission'
 import type { LaunchAgentProcessRequest, ManagedAgentProcess } from './process-launcher'
 import type { RuntimeDialectCapability } from './runtime-plugin'
@@ -142,6 +143,8 @@ export interface AgentTransportHandlers {
 
 export interface AgentTransportConnection {
   readonly endpoint: AgentRpcEndpoint
+  /** Current native model, scoped by session. Unknown must not inherit another model's capabilities. */
+  audioInputFor?(sessionId?: string): AudioPromptSupport
   /** Raw underlying SDK agent handle when using the official ACP SDK adapter */
   readonly rawAgent?: unknown
   releaseSession?(sessionId: string): void

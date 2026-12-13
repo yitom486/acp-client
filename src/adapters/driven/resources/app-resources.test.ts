@@ -153,6 +153,7 @@ describe('运行时资格与版本门', () => {
   })
 
   it('版本门：未知回退，白名单放行', () => {
+    expect(isSupportedBridgeVersion('codex-acp', '2.14.0')).toEqual({ eligible: true })
     expect(isSupportedBridgeVersion('codex-acp', '2.2.2')).toEqual({ eligible: true })
     expect(isSupportedBridgeVersion('codex-acp', 'v2.0.0')).toEqual({ eligible: false, reason: 'unsupported-bridge-version' })
     expect(isSupportedBridgeVersion('codex-acp', undefined)).toEqual({ eligible: false, reason: 'unknown-bridge-version' })

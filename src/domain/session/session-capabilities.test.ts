@@ -8,6 +8,14 @@ import {
 } from './session-capabilities'
 
 describe('session capabilities', () => {
+  it('distinguishes missing audio metadata from explicit rejection and plugin limits', () => {
+    const supported = { promptCapabilities: { audio: true } }
+    expect(narrowAgentCapabilities(undefined, supported).audioPromptSupport).toBe('supported')
+    expect(narrowAgentCapabilities({ audioPrompts: false }, supported).audioPromptSupport).toBe('unsupported')
+    expect(narrowAgentCapabilities(undefined, { promptCapabilities: { image: true } }).audioPromptSupport).toBe('unknown')
+    expect(narrowAgentCapabilities(undefined, { promptCapabilities: { audio: false } }).audioPromptSupport).toBe('unsupported')
+  })
+
   it('parses loadSession', () => {
     expect(parseLoadSessionSupported({ loadSession: true })).toBe(true)
     expect(parseLoadSessionSupported({})).toBe(false)

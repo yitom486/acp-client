@@ -196,6 +196,10 @@ describe('PiJsonlRpcTransport & pi-native plugin', () => {
       if (!opened.ok) return
       const session = opened.value
       expect(session.sessionId).toBe('pi-sess-42')
+      expect(session.capabilities.audioPromptSupport).toBe('transport-unavailable')
+      expect(await session.prompt('Listen', {
+        blocks: [{ type: 'audio', mimeType: 'audio/mpeg', data: 'SUQz' }],
+      })).toMatchObject({ ok: false, error: { code: 'ACP_UNSUPPORTED' } })
       expect(session.configOptions.map((c) => c.configId)).toEqual(['model', 'effort'])
 
       const modelRes = await session.setConfigOption('model', 'openai/gpt-5')

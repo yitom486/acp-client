@@ -46,7 +46,7 @@ const ACP_METHODS = {
 } as const
 
 type SessionConnection = Pick<ClientConnection,
-  'capabilities' | 'endpoint' | 'generation' | 'initializeResponse' | 'isConnected' | 'request' | 'releaseSession'>
+  'capabilities' | 'capabilitiesFor' | 'endpoint' | 'generation' | 'initializeResponse' | 'isConnected' | 'request' | 'releaseSession'>
 
 export class ClientSessions {
   private readonly suppressedSessions = new Map<string, number>()
@@ -501,6 +501,31 @@ export class ClientSessions {
     }
   }
 
+  private preparePrompt(
+    stage: 'prompt' | 'steer', sessionId: string, text: string, options?: AcpPromptOptions | AcpSteerOptions,
+  ): Result<AcpPromptContentBlock[], AppError> {
+    let blocks: AcpPromptContentBlock[]
+    try {
+      blocks = buildPromptContentBlocks(text, options)
+    } catch (error) {
+      return err(clientError(stage, 'INVALID_ARGUMENT', error instanceof Error ? error.message : String(error)))
+    }
+    const first = blocks.findIndex(block => block.type === 'audio')
+    if (first < 0) return ok(blocks)
+    const support = this.connection.capabilitiesFor(sessionId).audioPromptSupport
+    // Unknown ACP agents can still accept an explicitly supplied audio block.
+    if (support !== 'unsupported' && support !== 'transport-unavailable') return ok(blocks)
+    const fallback = options?.audioFallbackText
+    if (typeof fallback !== 'string' || !fallback.trim()) {
+      return err(clientError(stage, 'ACP_UNSUPPORTED', support === 'transport-unavailable'
+        ? 'This transport cannot forward audio blocks. Provide a transcript or use a compatible media tool.'
+        : 'Audio input is disabled for this session. Select an audio model or provide a transcript.'))
+    }
+    const converted = blocks.filter(block => block.type !== 'audio')
+    converted.splice(first, 0, { type: 'text', text: fallback })
+    return ok(converted)
+  }
+
   async promptSession(
     sessionId: string,
     promptText: string,
@@ -514,12 +539,9 @@ export class ClientSessions {
     if (unavailable) return err(unavailable)
     if (this.inflightTrackers.has(sessionId)) return err(clientError('prompt', 'INVALID_STATE', 'Session already has an in-flight prompt'))
 
-    let promptBlocks: AcpPromptContentBlock[]
-    try {
-      promptBlocks = buildPromptContentBlocks(promptText, options)
-    } catch (error) {
-      return err(clientError('prompt', 'INVALID_ARGUMENT', error instanceof Error ? error.message : String(error)))
-    }
+    const prepared = this.preparePrompt('prompt', sessionId, promptText, options)
+    if (!prepared.ok) return prepared
+    const promptBlocks = prepared.value
 
     const generation = this.connection.generation
     const result = await this.runPrompt(endpoint, generation, sessionId, promptBlocks, options)
@@ -660,8 +682,9 @@ export class ClientSessions {
     if (this.connection.capabilities.steering !== 'inject') {
       return err(clientError('steer', 'ACP_UNSUPPORTED', 'Runtime does not support mid-turn steering'))
     }
-    const prompt = buildPromptContentBlocks(promptText, options)
-    return this.connection.request('steer', ACP_METHODS.sessionSteer, { sessionId, prompt })
+    const prepared = this.preparePrompt('steer', sessionId, promptText, options)
+    if (!prepared.ok) return prepared
+    return this.connection.request('steer', ACP_METHODS.sessionSteer, { sessionId, prompt: prepared.value })
   }
 
   async forkSession(

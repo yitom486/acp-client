@@ -38,6 +38,7 @@ export class SidecarConnection {
 
       const {
         runtime,
+        fallbackRuntime,
         workspaceRoot,
         clientInfo,
         dataDir,
@@ -88,82 +89,112 @@ export class SidecarConnection {
         typeof elicitationTimeoutMs === 'number' && Number.isFinite(elicitationTimeoutMs) && elicitationTimeoutMs >= 0
           ? elicitationTimeoutMs
           : effectivePermissionTimeoutMs
-      const next = new AcpClient({
-        runtime: customCommand
-          ? {
-              id: runtime ?? 'custom',
-              name: runtime ?? 'Custom Agent',
-              description: 'Custom command launched via acp-engine',
-              command: customCommand,
-              args: Array.isArray(customArgs) ? customArgs : [],
-              requiredEnvKeys: [],
-            }
-          : runtime ?? 'codex-acp',
-        workspaceRoot: workspaceRoot ?? process.cwd(),
-        clientInfo: clientInfo ?? { name: 'acp-engine', version: ACP_CLIENT_VERSION },
-        dataDir,
-        proxy,
-        env,
-        requestTimeoutMs,
-        promptIdleTimeoutMs,
-        promptMaxDurationMs,
-        quotaCacheTtlMs,
-        maxReadBytes,
-        terminalOutputByteLimit,
-        terminalEnv: sanitizedTerminalEnv,
-        hostCapabilities,
-        resources,
-        callbacks: {
-          onStatusChange: (status: AcpConnectionStatus, detail?: string) => {
-            if (generation !== this.generation) return
-            if (status === 'disconnected') {
-              this.permissions.cancelAll()
-              this.elicitations.cancelAll()
-            }
-            sendNotification('status/change', { status, detail })
-          },
-          onSessionUpdate: (update: Record<string, unknown>) => {
-            if (generation !== this.generation) return
-            this.onSessionUpdate?.(update)
-            sendNotification('session/update', update)
-          },
-          onSessionEvent: (event) => {
-            if (generation === this.generation) sendNotification('session/event', event)
-          },
-          onStderrLine: (line: string) => {
-            if (generation !== this.generation) return
-            sendNotification('stderr/line', { line })
-          },
-          onPermissionRequest: (payload) => generation === this.generation
-            ? this.permissions.request(payload, effectivePermissionTimeoutMs)
-            : Promise.resolve({ outcome: 'cancelled' }),
-          onElicitationRequest: (payload) => generation === this.generation
-            ? this.elicitations.request(payload, effectiveElicitationTimeoutMs)
-            : Promise.resolve({ action: 'cancel' }),
-          onElicitationComplete: (payload) => {
-            if (generation === this.generation) sendNotification('elicitation/complete', payload)
-          },
-          ...(nativeNotifications === true ? {
-            onNativeNotification: (notification) => {
-              if (generation === this.generation) sendNotification('agent/native_notification', notification)
+      const createClientFor = (targetRuntime: any) =>
+        new AcpClient({
+          runtime: targetRuntime,
+          workspaceRoot: workspaceRoot ?? process.cwd(),
+          clientInfo: clientInfo ?? { name: 'acp-engine', version: ACP_CLIENT_VERSION },
+          dataDir,
+          proxy,
+          env,
+          requestTimeoutMs,
+          promptIdleTimeoutMs,
+          promptMaxDurationMs,
+          quotaCacheTtlMs,
+          maxReadBytes,
+          terminalOutputByteLimit,
+          terminalEnv: sanitizedTerminalEnv,
+          hostCapabilities,
+          resources,
+          callbacks: {
+            onStatusChange: (status: AcpConnectionStatus, detail?: string) => {
+              if (generation !== this.generation) return
+              if (status === 'disconnected') {
+                this.permissions.cancelAll()
+                this.elicitations.cancelAll()
+              }
+              sendNotification('status/change', { status, detail })
             },
-          } : {}),
-          ...(nativeRequests === true ? {
-            onNativeRequest: (request) => generation === this.generation
-              ? this.nativeRequests.request(request, effectivePermissionTimeoutMs)
-              : Promise.resolve(undefined),
-          } : {}),
-          onLog: (level, msg, meta) => {
-            console.error(`[acp:${level}]`, msg, meta ?? '')
+            onSessionUpdate: (update: Record<string, unknown>) => {
+              if (generation !== this.generation) return
+              this.onSessionUpdate?.(update)
+              sendNotification('session/update', update)
+            },
+            onSessionEvent: (event) => {
+              if (generation === this.generation) sendNotification('session/event', event)
+            },
+            onStderrLine: (line: string) => {
+              if (generation !== this.generation) return
+              sendNotification('stderr/line', { line })
+            },
+            onPermissionRequest: (payload) => generation === this.generation
+              ? this.permissions.request(payload, effectivePermissionTimeoutMs)
+              : Promise.resolve({ outcome: 'cancelled' }),
+            onElicitationRequest: (payload) => generation === this.generation
+              ? this.elicitations.request(payload, effectiveElicitationTimeoutMs)
+              : Promise.resolve({ action: 'cancel' }),
+            onElicitationComplete: (payload) => {
+              if (generation === this.generation) sendNotification('elicitation/complete', payload)
+            },
+            ...(nativeNotifications === true ? {
+              onNativeNotification: (notification) => {
+                if (generation === this.generation) sendNotification('agent/native_notification', notification)
+              },
+            } : {}),
+            ...(nativeRequests === true ? {
+              onNativeRequest: (request) => generation === this.generation
+                ? this.nativeRequests.request(request, effectivePermissionTimeoutMs)
+                : Promise.resolve(undefined),
+            } : {}),
+            onLog: (level, msg, meta) => {
+              console.error(`[acp:${level}]`, msg, meta ?? '')
+            },
           },
-        },
-      })
+        })
+
+      const primaryRuntime = customCommand
+        ? {
+            id: runtime ?? 'custom',
+            name: runtime ?? 'Custom Agent',
+            description: 'Custom command launched via acp-engine',
+            command: customCommand,
+            args: Array.isArray(customArgs) ? customArgs : [],
+            requiredEnvKeys: [],
+          }
+        : runtime ?? 'codex-native'
+      let resolvedRuntimeId = typeof primaryRuntime === 'string' ? primaryRuntime : primaryRuntime.id
+      let next = createClientFor(primaryRuntime)
       this.currentClient = next
 
-      const connectResult = await next.connect()
+      let connectResult = await next.connect()
       if (generation !== this.generation) {
         sendError(id, -32800, 'Connection request superseded')
         return
+      }
+      if (
+        !connectResult.ok &&
+        !customCommand &&
+        typeof fallbackRuntime === 'string' &&
+        fallbackRuntime.trim().length > 0 &&
+        fallbackRuntime.trim() !== resolvedRuntimeId
+      ) {
+        try {
+          await next.disconnect()
+        } catch {
+          // Ignore failed primary cleanup before ACP fallback.
+        }
+        if (generation !== this.generation) {
+          sendError(id, -32800, 'Connection request superseded')
+          return
+        }
+        resolvedRuntimeId = fallbackRuntime.trim()
+        next = createClientFor(resolvedRuntimeId)
+        this.currentClient = next
+        connectResult = await next.connect()
+        if (generation !== this.generation) {
+          sendError(id, -32800, 'Connection request superseded')
+          return
+        }
       }
       if (!connectResult.ok) {
         sendClientError(id, connectResult.error, -32001)
@@ -173,6 +204,7 @@ export class SidecarConnection {
       sendResponse(id, {
         success: true,
         status: next.currentStatus,
+        resolvedRuntime: resolvedRuntimeId,
         initResponse: connectResult.value.init,
       })
     } catch (err: any) {

@@ -67,6 +67,10 @@ export class AcpClientEngine {
     return this.connection.capabilities
   }
 
+  capabilitiesFor(sessionId: string): AcpAgentCapabilities {
+    return this.connection.capabilitiesFor(sessionId)
+  }
+
   subscribeSession(sessionId: string, listener: AcpSessionEventListener): () => void {
     return this.sessions.subscribeSession(sessionId, listener)
   }

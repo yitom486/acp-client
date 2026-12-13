@@ -13,6 +13,9 @@ import { antigravityCliRuntimePlugin, buildAntigravityCliSpawnEnv } from './inde
 describe('antigravity-cli dialect & runtime safeguards', () => {
   it('exposes dialect, error classifier, and auto-update suppression spawn env on the plugin', () => {
     expect(antigravityCliRuntimePlugin.dialect).toBe(antigravityCliDialect)
+    expect(antigravityCliDialect.compactCommand).toBe('/compact')
+    expect(antigravityCliRuntimePlugin.capabilities?.compaction).toBe(true)
+    expect(antigravityCliRuntimePlugin.capabilities?.steering).toBe('queue')
     expect(typeof antigravityCliRuntimePlugin.errors?.classifyError).toBe('function')
 
     const posixEnv = buildAntigravityCliSpawnEnv('linux', { PATH: '/usr/bin' })

@@ -54,6 +54,7 @@ export class SidecarSessions {
       [...this.active.values()].at(-1)
     return {
       sessionId: entry?.handle.sessionId ?? null,
+      capabilities: entry?.handle.capabilities,
       modelOptions: entry?.configOptions ? extractModelOptions(entry.configOptions) : null,
     }
   }
@@ -112,6 +113,7 @@ export class SidecarSessions {
             openReport: handle.openReport,
             resourceReport: handle.resourceReport,
             ...(availableCommands ? { availableCommands } : {}),
+            capabilities: handle.capabilities,
             configOptions: activeEntry.configOptions,
             modelOptions: extractModelOptions(activeEntry.configOptions),
           })
@@ -123,7 +125,7 @@ export class SidecarSessions {
 
       case 'session/prompt': {
         try {
-          const { sessionId, promptText, timeoutMs, idleTimeoutMs, maxDurationMs, images, blocks } = params ?? {}
+          const { sessionId, promptText, timeoutMs, idleTimeoutMs, maxDurationMs, images, blocks, audioFallbackText } = params ?? {}
           const entry = this.active.get(sessionId)
           if (!entry) {
             return sendSessionUnavailable(id, 'prompt', sessionId)
@@ -136,6 +138,7 @@ export class SidecarSessions {
             maxDurationMs,
             images,
             blocks,
+            audioFallbackText,
           })
           if (!promptResult.ok) {
             sendClientError(id, promptResult.error, -32005)
@@ -214,6 +217,7 @@ export class SidecarSessions {
 
           sendResponse(id, {
             result: res.value,
+            capabilities: entry.handle.capabilities,
             modelOptions,
           })
         } catch (err: any) {
@@ -281,12 +285,13 @@ export class SidecarSessions {
       }
 
       case 'session/steer': {
-        const { sessionId, promptText, images, blocks } = params ?? {}
+        const { sessionId, promptText, images, blocks, audioFallbackText } = params ?? {}
         const entry = this.active.get(sessionId)
         if (!entry) return sendSessionUnavailable(id, 'steer', sessionId)
         const res = await entry.handle.steer(typeof promptText === 'string' ? promptText : '', {
           images,
           blocks,
+          audioFallbackText,
         })
         if (!res.ok) return sendClientError(id, res.error, -32005)
         sendResponse(id, { result: res.value ?? null })
@@ -309,6 +314,7 @@ export class SidecarSessions {
         this.currentSessionId = forkedHandle.sessionId
         sendResponse(id, {
           sessionId: forkedHandle.sessionId,
+          capabilities: forkedHandle.capabilities,
           configOptions: activeEntry.configOptions,
           modelOptions: extractModelOptions(activeEntry.configOptions),
         })

@@ -86,11 +86,11 @@ describe('RuntimeRegistry & AcpRuntimePlugin architecture', () => {
 
     expect(DEFAULT_RUNTIME_REGISTRY.findManifest('codex-acp')).toMatchObject({
       supportTier: 'tier1-verified',
-      verifiedVersions: ['2.2.2'],
+      verifiedVersions: ['2.14.0', '2.2.2'],
     })
     expect(DEFAULT_RUNTIME_REGISTRY.findManifest('claude')).toMatchObject({
       supportTier: 'tier2-contract',
-      verifiedVersions: ['0.91.0'],
+      verifiedVersions: ['0.117.1', '0.91.0'],
     })
     expect(DEFAULT_RUNTIME_REGISTRY.findManifest('gemini')).toMatchObject({
       supportTier: 'experimental',
@@ -115,7 +115,9 @@ describe('RuntimeRegistry & AcpRuntimePlugin architecture', () => {
       eligible: false,
       reason: 'runtime-not-verified',
     })
+    expect(isSupportedBridgeVersion('codex-acp', 'v2.14.0')).toEqual({ eligible: true })
     expect(isSupportedBridgeVersion('codex-acp', 'v2.2.2')).toEqual({ eligible: true })
+    expect(isSupportedBridgeVersion('claude', '0.117.1')).toEqual({ eligible: true })
     expect(isSupportedBridgeVersion('agy', '0.1.26')).toEqual({ eligible: true })
     expect(isSupportedBridgeVersion('agy', '0.1.99')).toEqual({
       eligible: false,

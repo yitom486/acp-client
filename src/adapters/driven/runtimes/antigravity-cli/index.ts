@@ -134,7 +134,7 @@ export function createAntigravityCliPlugin(
   return {
     id,
     capabilities: {
-      steering: 'inject',
+      steering: 'queue',
       compaction: true,
       compactionInstructions: false,
       fork: false,

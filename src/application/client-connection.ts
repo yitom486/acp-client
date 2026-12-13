@@ -56,10 +56,15 @@ export class ClientConnection {
   }
 
   get capabilities(): AcpAgentCapabilities {
-    return narrowAgentCapabilities(
-      this.config.plugin.capabilities,
-      this.initResponse?.agentCapabilities,
-    )
+    return this.capabilitiesFor()
+  }
+
+  capabilitiesFor(sessionId?: string): AcpAgentCapabilities {
+    const declared = this.config.plugin.capabilities
+    const capabilities = narrowAgentCapabilities(declared, this.initResponse?.agentCapabilities)
+    if (!this.connection?.audioInputFor || declared?.audioPrompts === false) return capabilities
+    const audioPromptSupport = this.connection.audioInputFor(sessionId)
+    return { ...capabilities, audioPromptSupport, audioPrompts: audioPromptSupport === 'supported' }
   }
 
   releaseSession(sessionId: string): void {

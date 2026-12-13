@@ -389,6 +389,9 @@ describe('Codex & Claude native advanced capabilities & first-class session cont
       expect(events).toContainEqual(
         expect.objectContaining({ type: 'provider_notice', kind: 'info', message: 'Context compaction completed.' }),
       )
+      expect(events).toContainEqual(
+        expect.objectContaining({ raw: expect.objectContaining({ update: expect.objectContaining({ sessionUpdate: 'compaction_update', status: 'completed' }) }) }),
+      )
       expect((await session.rewind({ userMessageId: 'msg-7' })).ok).toBe(true)
       const forked = await session.fork()
       expect(forked.ok).toBe(true)

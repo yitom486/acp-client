@@ -37,8 +37,8 @@ describe('claudeRuntimePlugin', () => {
   it('declares manifest, supportTier, verifiedVersions, and sessionConfigLayout', () => {
     expect(claudeRuntimePlugin.id).toBe('claude')
     expect(claudeRuntimePlugin.manifest.supportTier).toBe('tier2-contract')
-    expect(claudeRuntimePlugin.manifest.verifiedVersions).toEqual(['0.91.0'])
-    expect(claudeRuntimePlugin.resources?.supportedBridgeVersions).toEqual(['0.91.0'])
+    expect(claudeRuntimePlugin.manifest.verifiedVersions).toEqual(['0.117.1', '0.91.0'])
+    expect(claudeRuntimePlugin.resources?.supportedBridgeVersions).toEqual(['0.117.1', '0.91.0'])
     expect(claudeRuntimePlugin.resources?.sessionConfigLayout?.kind).toBe('simple-config')
     expect(
       claudeRuntimePlugin.resources?.sessionConfigLayout?.buildEnv({

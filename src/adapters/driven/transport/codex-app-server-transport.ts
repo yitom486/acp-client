@@ -101,6 +101,8 @@ interface CodexModelEntry {
   efforts: string[]
   defaultEffort?: string
   serviceTiers?: CodexServiceTierEntry[]
+  inputModalities?: string[]
+  catalogId?: string
   isDefault?: boolean
 }
 
@@ -178,12 +180,18 @@ function parseCodexModelList(result: unknown): CodexModelEntry[] {
       .filter((v): v is string => Boolean(v))
     const defaultEffort = asString(rec.defaultReasoningEffort)
     const serviceTiers = parseCodexServiceTiers(rec)
+    const inputModalities = Array.isArray(rec.inputModalities)
+      ? rec.inputModalities.filter((m): m is string => typeof m === 'string' && m.trim().length > 0)
+        .map(m => m.trim().toLowerCase())
+      : undefined
     models.push({
       id,
       name,
       efforts,
       ...(defaultEffort ? { defaultEffort } : {}),
       ...(serviceTiers !== undefined ? { serviceTiers } : {}),
+      ...(inputModalities && inputModalities.length > 0 ? { inputModalities } : {}),
+      ...(asString(rec.id) ? { catalogId: asString(rec.id) } : {}),
       isDefault: rec.isDefault === true,
     })
   }
@@ -365,6 +373,8 @@ function translatePromptBlocksToCodexInput(params: Record<string, unknown>): Rec
       input.push({ type: 'text', text: rec.text })
     } else if (rec.type === 'image' && typeof rec.data === 'string' && typeof rec.mimeType === 'string') {
       input.push({ type: 'image', url: `data:${rec.mimeType};base64,${rec.data}` })
+    } else if (rec.type === 'audio' && typeof rec.data === 'string' && typeof rec.mimeType === 'string') {
+      input.push({ type: 'audio', url: `data:${rec.mimeType};base64,${rec.data}` })
     } else if (rec.type === 'resource' && asRecord(rec.resource)?.text) {
       const resource = asRecord(rec.resource)!
       input.push({ type: 'text', text: String(resource.text) })
@@ -411,6 +421,48 @@ function mapCodexApprovalOptions(params: Record<string, unknown>): Array<Record<
   return mapped
 }
 
+const INLINE_BINARY_TELEMETRY_THRESHOLD = 1024
+
+function sanitizeInlineBinaryTelemetry(value: unknown, depth = 0): unknown {
+  if (depth > 8 || value === null || typeof value !== 'object') return value
+  if (Array.isArray(value)) {
+    return value.map((entry) => sanitizeInlineBinaryTelemetry(entry, depth + 1))
+  }
+  const rec = value as Record<string, unknown>
+  const mimeType = asString(rec.mimeType) ?? asString(rec.mime_type) ?? 'binary'
+  let changed = false
+  const out: Record<string, unknown> = {}
+  for (const [key, entry] of Object.entries(rec)) {
+    if (
+      (key === 'data' || key === 'blob') &&
+      typeof entry === 'string' &&
+      entry.length > INLINE_BINARY_TELEMETRY_THRESHOLD
+    ) {
+      out[key] = `[${mimeType} base64 omitted from telemetry: ${entry.length} chars]`
+      changed = true
+    } else {
+      const next = sanitizeInlineBinaryTelemetry(entry, depth + 1)
+      if (next !== entry) changed = true
+      out[key] = next
+    }
+  }
+  return changed ? out : value
+}
+
+function buildCodexToolRawInput(item: Record<string, unknown>, itemType: string): Record<string, unknown> {
+  if (itemType === 'mcpToolCall') {
+    const out: Record<string, unknown> = {
+      type: item.type,
+      id: item.id,
+      ...(item.server !== undefined ? { server: item.server } : {}),
+      ...(item.tool !== undefined ? { tool: item.tool } : {}),
+      ...(item.arguments !== undefined ? { arguments: item.arguments } : {}),
+    }
+    return out
+  }
+  return sanitizeInlineBinaryTelemetry(item) as Record<string, unknown>
+}
+
 function mapCodexToolKind(itemType: string): string {
   switch (itemType) {
     case 'commandExecution':
@@ -452,6 +504,12 @@ export function createCodexAppServerTransport(): AgentTransportPort {
       let cachedModels: CodexModelEntry[] = []
       const sessionOptions = new Map<string, CodexSessionState>()
       const activeTurns = new Map<string, ActiveTurnWaiter>()
+      const modelAudio = (model?: string) => {
+        const entry = model
+          ? cachedModels.find(m => m.id === model || m.catalogId === model)
+          : cachedModels.find(m => m.isDefault)
+        return entry?.inputModalities?.includes('audio')
+      }
 
       const interruptTurn = async (active: ActiveTurnWaiter): Promise<void> => {
         active.cancelRequested = true
@@ -600,11 +658,35 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           return
         }
 
+        if (method === 'thread/compacted') {
+          const summaryText = asString(params.summary) ?? asString(params.message) ?? 'Context compaction completed.'
+          emitUpdate(threadId, {
+            sessionUpdate: 'compaction_update',
+            status: 'completed',
+            summaryText,
+          })
+          return
+        }
+
         if (method === 'item/started' || method === 'item/completed') {
           const item = asRecord(params.item)
           const itemType = asString(item?.type)
           const itemId = asString(item?.id)
           if (!item || !itemType || !itemId) return
+          if (itemType === 'contextCompaction') {
+            const isStarted = method === 'item/started'
+            const failed = !isStarted && (item.status === 'failed' || Boolean(item.error))
+            const errMsg = asString(asRecord(item.error)?.message) ?? asString(item.error)
+            const summaryText = asString(item.summary) ?? asString(item.text)
+            emitUpdate(threadId, {
+              sessionUpdate: 'compaction_update',
+              compactionId: itemId,
+              status: isStarted ? 'in_progress' : failed ? 'failed' : 'completed',
+              ...(summaryText ? { summaryText } : {}),
+              ...(failed && errMsg ? { error: errMsg } : {}),
+            })
+            return
+          }
           if (itemType === 'agentMessage' || itemType === 'userMessage' || itemType === 'reasoning') {
             return
           }
@@ -624,8 +706,8 @@ export function createCodexAppServerTransport(): AgentTransportPort {
               : item.status === 'failed' || item.error
                 ? 'failed'
                 : 'completed',
-            rawInput: item,
-            ...(isStarted ? {} : { rawOutput: item }),
+            rawInput: buildCodexToolRawInput(item, itemType),
+            ...(isStarted ? {} : { rawOutput: sanitizeInlineBinaryTelemetry(item) }),
           })
           if (itemType === 'collabAgentToolCall') {
             const label = asString(item.prompt) ?? asString(item.agentNickname) ?? asString(item.tool)
@@ -901,6 +983,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
           peer.request('account/read', { refreshToken: false }, { timeoutMs: 8_000 }).catch(() => null),
         ])
         cachedModels = parseCodexModelList(modelsResult)
+        const defaultAudio = modelAudio()
 
         const accountRec = asRecord(accountResult)
         const needsAuth =
@@ -927,7 +1010,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             },
             promptCapabilities: {
               image: true,
-              audio: false,
+              ...(defaultAudio === undefined ? {} : { audio: defaultAudio }),
               embeddedContext: true,
             },
             mcpCapabilities: {
@@ -983,7 +1066,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
         if (!threadId) {
           throw new Error(`codex app-server ${rpcMethod} returned no thread id`)
         }
-        const model = asString(res?.model)
+        const model = asString(res?.model) ?? asString(nativeOptions.model)
         const effort = asString(res?.reasoningEffort) ?? asString(res?.effort)
         const reportedServiceTier = asString(res?.serviceTier) ?? asString(nativeOptions.serviceTier)
         const permissionMode = inferCodexPermissionMode(res) !== 'auto'
@@ -1506,6 +1589,14 @@ export function createCodexAppServerTransport(): AgentTransportPort {
       return {
         endpoint,
         rawAgent: peer,
+        audioInputFor(sessionId) {
+          if (sessionId && !sessionOptions.has(sessionId)) return 'unknown'
+          const state = sessionId ? sessionOptions.get(sessionId)
+            : sessionOptions.size === 1 ? sessionOptions.values().next().value : undefined
+          if ((!sessionId && sessionOptions.size > 1) || (state && !state.model)) return 'unknown'
+          const audio = modelAudio(state?.model)
+          return audio === undefined ? 'unknown' : audio ? 'supported' : 'unsupported'
+        },
         releaseSession(sessionId) {
           sessionOptions.delete(sessionId)
         },

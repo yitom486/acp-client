@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.7] - 2026-12-13
+
+### Added
+- **Per-session audio prompt capabilities & transcript fallback**: Exposed `AcpSessionHandle.capabilities` / `AcpClient.capabilitiesFor(sessionId)` with four-state `audioPromptSupport` (`supported` | `unsupported` | `unknown` | `transport-unavailable`), plus `options.audioFallbackText` on `prompt` and `steer` to cleanly substitute caller-provided transcripts when the selected model or transport cannot forward audio blocks.
+- **Antigravity CLI compaction support**: Configured `compactCommand: '/compact'` on `antigravityCliDialect`.
+
+### Changed
+- Updated `@agentclientprotocol/sdk` to `^2.15.0`, optional peer `@anthropic-ai/claude-agent-sdk` to `^0.3.346`, and verified bridge versions for Codex (`2.14.0`) and Claude (`0.117.1`).
+- Adjusted `antigravity-cli` declared steering mode from `'inject'` to `'queue'` to reflect actual runtime behavior.
+
 ## [0.4.6] - 2026-12-12
 
 ### Added

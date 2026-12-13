@@ -86,6 +86,10 @@ interface ClaudeTurn {
   userMessageId?: string
   /** Latest top-level assistant message's single-step context window usage (avoids multi-tool result.usage inflation). */
   lastAssistantContextTokens?: number
+  /** Single-step prompt/cache token breakdown from the same latest top-level assistant message. */
+  lastAssistantPromptTokens?: number
+  lastAssistantCacheReadTokens?: number
+  lastAssistantCacheWriteTokens?: number
 }
 
 interface ClaudeSession {
@@ -234,6 +238,11 @@ export function createClaudeAgentSdkTransport(
             const stepTotal = stepInput + stepOutput + stepCacheRead + stepCacheCreate
             if (stepTotal > 0) {
               turn.lastAssistantContextTokens = stepTotal
+              turn.lastAssistantPromptTokens = stepInput + stepCacheRead + stepCacheCreate
+              turn.lastAssistantCacheReadTokens =
+                typeof msgUsage.cache_read_input_tokens === 'number' ? msgUsage.cache_read_input_tokens : undefined
+              turn.lastAssistantCacheWriteTokens =
+                typeof msgUsage.cache_creation_input_tokens === 'number' ? msgUsage.cache_creation_input_tokens : undefined
             }
           }
           const content = msg.content
@@ -295,15 +304,20 @@ export function createClaudeAgentSdkTransport(
               break
             }
           }
+          const singleStepTurn =
+            turn && turn.lastAssistantContextTokens !== undefined ? turn : undefined
           const promptTokens =
-            inputTokens !== undefined || cacheRead !== undefined || cacheCreate !== undefined
+            singleStepTurn?.lastAssistantPromptTokens ??
+            (inputTokens !== undefined || cacheRead !== undefined || cacheCreate !== undefined
               ? (inputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
-              : undefined
+              : undefined)
           const usedTokens =
-            turn?.lastAssistantContextTokens ??
+            singleStepTurn?.lastAssistantContextTokens ??
             (inputTokens !== undefined || outputTokens !== undefined
               ? (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
               : undefined)
+          const singleStepCacheRead = singleStepTurn ? singleStepTurn.lastAssistantCacheReadTokens : cacheRead
+          const singleStepCacheWrite = singleStepTurn ? singleStepTurn.lastAssistantCacheWriteTokens : cacheCreate
           update(sessionId, {
             sessionUpdate: 'context_usage',
             ...(usedTokens !== undefined ? { usedTokens } : {}),
@@ -311,8 +325,8 @@ export function createClaudeAgentSdkTransport(
             ...(promptTokens !== undefined ? { promptTokens } : {}),
             ...(inputTokens !== undefined ? { inputTokens } : {}),
             ...(outputTokens !== undefined ? { outputTokens } : {}),
-            ...(cacheRead !== undefined ? { cachedReadTokens: cacheRead } : {}),
-            ...(cacheCreate !== undefined ? { cachedWriteTokens: cacheCreate } : {}),
+            ...(singleStepCacheRead !== undefined ? { cachedReadTokens: singleStepCacheRead } : {}),
+            ...(singleStepCacheWrite !== undefined ? { cachedWriteTokens: singleStepCacheWrite } : {}),
             ...(typeof frame.total_cost_usd === 'number' ? { costUsd: frame.total_cost_usd } : {}),
           })
           session.turn = undefined

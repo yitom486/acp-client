@@ -41,6 +41,10 @@ interface ActiveTurnState {
   emittedToolIds: Set<string>
   /** Latest top-level assistant message's single-step context window usage (avoids multi-tool result.usage inflation). */
   lastAssistantContextTokens?: number
+  /** Single-step prompt/cache token breakdown from the same latest top-level assistant message. */
+  lastAssistantPromptTokens?: number
+  lastAssistantCacheReadTokens?: number
+  lastAssistantCacheWriteTokens?: number
   resolve: (result: { stopReason: string; result?: unknown }) => void
   reject: (error: Error) => void
   activity?: SdkRequestActivityController
@@ -673,6 +677,11 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
             const stepTotal = stepInput + stepOutput + stepCacheRead + stepCacheCreate
             if (stepTotal > 0) {
               activeTurn.lastAssistantContextTokens = stepTotal
+              activeTurn.lastAssistantPromptTokens = stepInput + stepCacheRead + stepCacheCreate
+              activeTurn.lastAssistantCacheReadTokens =
+                typeof msgUsage?.cache_read_input_tokens === 'number' ? msgUsage.cache_read_input_tokens : undefined
+              activeTurn.lastAssistantCacheWriteTokens =
+                typeof msgUsage?.cache_creation_input_tokens === 'number' ? msgUsage.cache_creation_input_tokens : undefined
             }
           }
           const content = message?.content
@@ -752,13 +761,18 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
             }
           }
           if (inputTokens !== undefined || outputTokens !== undefined || costUsd !== undefined) {
+            const singleStepTurn =
+              activeTurn && activeTurn.lastAssistantContextTokens !== undefined ? activeTurn : undefined
             const promptTokens =
-              inputTokens !== undefined || cacheRead !== undefined || cacheCreate !== undefined
+              singleStepTurn?.lastAssistantPromptTokens ??
+              (inputTokens !== undefined || cacheRead !== undefined || cacheCreate !== undefined
                 ? (inputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
-                : undefined
+                : undefined)
             const usedTokens =
-              activeTurn?.lastAssistantContextTokens ??
+              singleStepTurn?.lastAssistantContextTokens ??
               (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
+            const singleStepCacheRead = singleStepTurn ? singleStepTurn.lastAssistantCacheReadTokens : cacheRead
+            const singleStepCacheWrite = singleStepTurn ? singleStepTurn.lastAssistantCacheWriteTokens : cacheCreate
             emitUpdate(sessionId, {
               sessionUpdate: 'context_usage',
               usedTokens,
@@ -766,8 +780,8 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
               ...(promptTokens !== undefined ? { promptTokens } : {}),
               ...(inputTokens !== undefined ? { inputTokens } : {}),
               ...(outputTokens !== undefined ? { outputTokens } : {}),
-              ...(cacheRead !== undefined ? { cachedReadTokens: cacheRead } : {}),
-              ...(cacheCreate !== undefined ? { cachedWriteTokens: cacheCreate } : {}),
+              ...(singleStepCacheRead !== undefined ? { cachedReadTokens: singleStepCacheRead } : {}),
+              ...(singleStepCacheWrite !== undefined ? { cachedWriteTokens: singleStepCacheWrite } : {}),
               ...(costUsd !== undefined ? { costUsd } : {}),
             })
           }

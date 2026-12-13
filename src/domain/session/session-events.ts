@@ -4,16 +4,43 @@ import { parseAcpConfigOptions } from './config-options'
 export type AcpPromptStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
 export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
 export type AcpProviderNoticeKind = 'quota' | 'retry' | 'error' | 'info'
+export type AcpRetryAction = 'reset_pending_message' | 'none'
 
 type SessionUpdateEvent = { sessionId: string; raw: Record<string, unknown>; isReplay?: boolean } & (
-  | { type: 'message_delta'; role: 'user' | 'agent' | 'thought'; content: Record<string, unknown>; text?: string }
+  | {
+      type: 'message_delta'
+      role: 'user' | 'agent' | 'thought'
+      content: Record<string, unknown>
+      text?: string
+      messageId?: string
+    }
+  | {
+      type: 'message_item'
+      role: 'agent'
+      messageId: string
+      phase: 'started' | 'completed'
+      messagePhase?: string
+      text?: string
+    }
   | { type: 'tool_call'; toolCallId: string; phase: 'created' | 'updated'; status?: AcpToolCallStatus; title?: string }
   | { type: 'config_options'; options: AcpConfigOption[] }
-  | { type: 'provider_notice'; kind: AcpProviderNoticeKind; message: string; detail?: string; resetsAt?: number }
+  | {
+      type: 'provider_notice'
+      kind: AcpProviderNoticeKind
+      message: string
+      detail?: string
+      resetsAt?: number
+      willRetry?: boolean
+      retryAction?: AcpRetryAction
+      attempt?: number
+      maxAttempts?: number
+      code?: string
+    }
   | {
       type: 'context_usage'
       usedTokens?: number
       maxTokens?: number
+      promptTokens?: number
       inputTokens?: number
       outputTokens?: number
       cachedReadTokens?: number
@@ -55,7 +82,24 @@ export function normalizeSessionUpdate(
   const content = asRecord(update?.content)
   if (role && content) {
     const text = content.type === 'text' && typeof content.text === 'string' ? content.text : undefined
-    return { ...base, type: 'message_delta', role, content, text }
+    const messageId = typeof update?.messageId === 'string' && update.messageId ? update.messageId : undefined
+    return { ...base, type: 'message_delta', role, content, text, ...(messageId ? { messageId } : {}) }
+  }
+  if (
+    updateType === 'agent_message_item' &&
+    typeof update?.messageId === 'string' &&
+    update.messageId &&
+    (update?.phase === 'started' || update?.phase === 'completed')
+  ) {
+    return {
+      ...base,
+      type: 'message_item',
+      role: 'agent',
+      messageId: update.messageId,
+      phase: update.phase,
+      ...(typeof update.messagePhase === 'string' && update.messagePhase ? { messagePhase: update.messagePhase } : {}),
+      ...(typeof update.text === 'string' ? { text: update.text } : {}),
+    }
   }
   if ((updateType === 'tool_call' || updateType === 'tool_call_update') && typeof update?.toolCallId === 'string') {
     const status = update.status
@@ -76,6 +120,10 @@ export function normalizeSessionUpdate(
     const kind = update.kind
     const validKind: AcpProviderNoticeKind =
       kind === 'quota' || kind === 'retry' || kind === 'error' || kind === 'info' ? kind : 'info'
+    const retryAction: AcpRetryAction | undefined =
+      update.retryAction === 'reset_pending_message' || update.retryAction === 'none'
+        ? update.retryAction
+        : undefined
     return {
       ...base,
       type: 'provider_notice',
@@ -83,6 +131,13 @@ export function normalizeSessionUpdate(
       message: update.message,
       ...(typeof update.detail === 'string' ? { detail: update.detail } : {}),
       ...(typeof update.resetsAt === 'number' ? { resetsAt: update.resetsAt } : {}),
+      ...(typeof update.willRetry === 'boolean' ? { willRetry: update.willRetry } : {}),
+      ...(retryAction ? { retryAction } : {}),
+      ...(typeof update.attempt === 'number' && Number.isFinite(update.attempt) ? { attempt: update.attempt } : {}),
+      ...(typeof update.maxAttempts === 'number' && Number.isFinite(update.maxAttempts)
+        ? { maxAttempts: update.maxAttempts }
+        : {}),
+      ...(typeof update.code === 'string' && update.code ? { code: update.code } : {}),
     }
   }
   if (updateType === 'usage_update') {
@@ -94,6 +149,12 @@ export function normalizeSessionUpdate(
         ? cost.amount
         : undefined
     const meta = asRecord(update?._meta)
+    const promptTokens =
+      typeof update?.promptTokens === 'number'
+        ? update.promptTokens
+        : typeof meta?.promptTokens === 'number'
+          ? meta.promptTokens
+          : undefined
     const cachedReadTokens =
       typeof update?.cachedReadTokens === 'number'
         ? update.cachedReadTokens
@@ -112,6 +173,7 @@ export function normalizeSessionUpdate(
         type: 'context_usage',
         ...(usedTokens !== undefined ? { usedTokens } : {}),
         ...(maxTokens !== undefined ? { maxTokens } : {}),
+        ...(promptTokens !== undefined ? { promptTokens } : {}),
         ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
         ...(cachedWriteTokens !== undefined ? { cachedWriteTokens } : {}),
         ...(costUsd !== undefined ? { costUsd } : {}),
@@ -124,6 +186,7 @@ export function normalizeSessionUpdate(
       type: 'context_usage',
       ...(typeof update?.usedTokens === 'number' ? { usedTokens: update.usedTokens } : {}),
       ...(typeof update?.maxTokens === 'number' ? { maxTokens: update.maxTokens } : {}),
+      ...(typeof update?.promptTokens === 'number' ? { promptTokens: update.promptTokens } : {}),
       ...(typeof update?.inputTokens === 'number' ? { inputTokens: update.inputTokens } : {}),
       ...(typeof update?.outputTokens === 'number' ? { outputTokens: update.outputTokens } : {}),
       ...(typeof update?.cachedReadTokens === 'number' ? { cachedReadTokens: update.cachedReadTokens } : {}),
@@ -174,6 +237,12 @@ export function normalizePromptResponseUsage(
       : typeof usage.total_tokens === 'number'
         ? usage.total_tokens
         : undefined
+  const promptTokens =
+    typeof usage.promptTokens === 'number'
+      ? usage.promptTokens
+      : typeof usage.prompt_tokens === 'number'
+        ? usage.prompt_tokens
+        : undefined
   const inputTokens =
     typeof usage.inputTokens === 'number'
       ? usage.inputTokens
@@ -200,6 +269,7 @@ export function normalizePromptResponseUsage(
         : undefined
   if (
     usedTokens === undefined &&
+    promptTokens === undefined &&
     inputTokens === undefined &&
     outputTokens === undefined &&
     cachedReadTokens === undefined &&
@@ -212,6 +282,7 @@ export function normalizePromptResponseUsage(
     sessionId,
     raw: response!,
     ...(usedTokens !== undefined ? { usedTokens } : {}),
+    ...(promptTokens !== undefined ? { promptTokens } : {}),
     ...(inputTokens !== undefined ? { inputTokens } : {}),
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),

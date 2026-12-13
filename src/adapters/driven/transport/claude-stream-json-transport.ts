@@ -752,6 +752,10 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
             }
           }
           if (inputTokens !== undefined || outputTokens !== undefined || costUsd !== undefined) {
+            const promptTokens =
+              inputTokens !== undefined || cacheRead !== undefined || cacheCreate !== undefined
+                ? (inputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
+                : undefined
             const usedTokens =
               activeTurn?.lastAssistantContextTokens ??
               (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
@@ -759,6 +763,7 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
               sessionUpdate: 'context_usage',
               usedTokens,
               ...(maxTokens !== undefined ? { maxTokens } : {}),
+              ...(promptTokens !== undefined ? { promptTokens } : {}),
               ...(inputTokens !== undefined ? { inputTokens } : {}),
               ...(outputTokens !== undefined ? { outputTokens } : {}),
               ...(cacheRead !== undefined ? { cachedReadTokens: cacheRead } : {}),

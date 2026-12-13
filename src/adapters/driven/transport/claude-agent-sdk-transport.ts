@@ -295,6 +295,10 @@ export function createClaudeAgentSdkTransport(
               break
             }
           }
+          const promptTokens =
+            inputTokens !== undefined || cacheRead !== undefined || cacheCreate !== undefined
+              ? (inputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
+              : undefined
           const usedTokens =
             turn?.lastAssistantContextTokens ??
             (inputTokens !== undefined || outputTokens !== undefined
@@ -304,6 +308,7 @@ export function createClaudeAgentSdkTransport(
             sessionUpdate: 'context_usage',
             ...(usedTokens !== undefined ? { usedTokens } : {}),
             ...(maxTokens !== undefined ? { maxTokens } : {}),
+            ...(promptTokens !== undefined ? { promptTokens } : {}),
             ...(inputTokens !== undefined ? { inputTokens } : {}),
             ...(outputTokens !== undefined ? { outputTokens } : {}),
             ...(cacheRead !== undefined ? { cachedReadTokens: cacheRead } : {}),

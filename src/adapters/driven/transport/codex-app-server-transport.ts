@@ -554,9 +554,11 @@ export function createCodexAppServerTransport(): AgentTransportPort {
         }
         if (method === 'item/agentMessage/delta') {
           const delta = typeof params.delta === 'string' ? params.delta : undefined
+          const itemId = asString(params.itemId)
           if (delta) {
             emitUpdate(threadId, {
               sessionUpdate: 'agent_message_chunk',
+              ...(itemId ? { messageId: itemId } : {}),
               content: { type: 'text', text: delta },
             })
           }
@@ -565,9 +567,11 @@ export function createCodexAppServerTransport(): AgentTransportPort {
 
         if (method === 'item/reasoning/summaryTextDelta' || method === 'item/reasoning/textDelta') {
           const delta = typeof params.delta === 'string' ? params.delta : undefined
+          const itemId = asString(params.itemId)
           if (delta) {
             emitUpdate(threadId, {
               sessionUpdate: 'agent_thought_chunk',
+              ...(itemId ? { messageId: itemId } : {}),
               content: { type: 'text', text: delta },
             })
           }
@@ -605,7 +609,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
               : typeof last.total_tokens === 'number'
                 ? last.total_tokens
                 : undefined
-          const inputTokens =
+          const rawInputTokens =
             typeof last.inputTokens === 'number'
               ? last.inputTokens
               : typeof last.input_tokens === 'number'
@@ -625,6 +629,14 @@ export function createCodexAppServerTransport(): AgentTransportPort {
                 : typeof last.cachedReadTokens === 'number'
                   ? last.cachedReadTokens
                   : undefined
+          // OpenAI / Codex Responses API `inputTokens` already includes `cachedInputTokens`.
+          // Expose `promptTokens` as the full prompt total and normalize `inputTokens` to
+          // uncached input so every transport shares one invariant with Claude & Pi.
+          const promptTokens = rawInputTokens
+          const inputTokens =
+            rawInputTokens !== undefined
+              ? Math.max(0, rawInputTokens - (cachedReadTokens ?? 0))
+              : undefined
           const maxTokens =
             typeof usage.modelContextWindow === 'number'
               ? usage.modelContextWindow
@@ -632,12 +644,13 @@ export function createCodexAppServerTransport(): AgentTransportPort {
                 ? usage.contextWindow
                 : undefined
           const usedTokens =
-            total ?? (inputTokens !== undefined ? inputTokens + (outputTokens ?? 0) : undefined)
+            total ?? (rawInputTokens !== undefined ? rawInputTokens + (outputTokens ?? 0) : undefined)
           if (usedTokens !== undefined || maxTokens !== undefined) {
             emitUpdate(threadId, {
               sessionUpdate: 'context_usage',
               ...(usedTokens !== undefined ? { usedTokens } : {}),
               ...(maxTokens !== undefined ? { maxTokens } : {}),
+              ...(promptTokens !== undefined ? { promptTokens } : {}),
               ...(inputTokens !== undefined ? { inputTokens } : {}),
               ...(outputTokens !== undefined ? { outputTokens } : {}),
               ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
@@ -687,7 +700,20 @@ export function createCodexAppServerTransport(): AgentTransportPort {
             })
             return
           }
-          if (itemType === 'agentMessage' || itemType === 'userMessage' || itemType === 'reasoning') {
+          if (itemType === 'agentMessage') {
+            const isStarted = method === 'item/started'
+            const messagePhase = asString(item.phase)
+            const text = typeof item.text === 'string' ? item.text : undefined
+            emitUpdate(threadId, {
+              sessionUpdate: 'agent_message_item',
+              messageId: itemId,
+              phase: isStarted ? 'started' : 'completed',
+              ...(messagePhase ? { messagePhase } : {}),
+              ...(text !== undefined ? { text } : {}),
+            })
+            return
+          }
+          if (itemType === 'userMessage' || itemType === 'reasoning') {
             return
           }
           const isStarted = method === 'item/started'
@@ -751,22 +777,57 @@ export function createCodexAppServerTransport(): AgentTransportPort {
         }
 
         if (method === 'error') {
+          const errObj = asRecord(params.error)
           const errMessage =
             asString(params.message) ??
-            asString(asRecord(params.error)?.message) ??
+            asString(errObj?.message) ??
             'Codex app-server reported an error'
+          const rawAdditional =
+            asString(params.additionalDetails) ??
+            asString(params.detail) ??
+            asString(errObj?.additionalDetails) ??
+            asString(errObj?.detail)
+          const codexErrorInfo =
+            asString(params.codexErrorInfo) ??
+            asString(errObj?.codexErrorInfo)
+          const errDetail =
+            rawAdditional ??
+            (codexErrorInfo && codexErrorInfo !== 'other' ? codexErrorInfo : undefined)
           if (params.willRetry === true) {
+            const attemptMatch = errMessage.match(/(\d+)\s*\/\s*(\d+)/)
+            const attempt =
+              typeof params.attempt === 'number' && Number.isFinite(params.attempt)
+                ? params.attempt
+                : attemptMatch
+                  ? Number(attemptMatch[1])
+                  : undefined
+            const maxAttempts =
+              typeof params.maxAttempts === 'number' && Number.isFinite(params.maxAttempts)
+                ? params.maxAttempts
+                : attemptMatch
+                  ? Number(attemptMatch[2])
+                  : undefined
             emitUpdate(threadId, {
               sessionUpdate: 'provider_notice',
               kind: 'retry',
               message: errMessage,
+              ...(errDetail ? { detail: errDetail } : {}),
+              willRetry: true,
+              retryAction: 'reset_pending_message',
+              ...(attempt !== undefined ? { attempt } : {}),
+              ...(maxAttempts !== undefined ? { maxAttempts } : {}),
+              ...(codexErrorInfo ? { code: codexErrorInfo } : {}),
             })
             return
           }
           if (active) {
             activeTurns.delete(threadId)
             active.clearTimers()
-            active.reject(new Error(errMessage))
+            const fullError =
+              errDetail && !errMessage.includes(errDetail)
+                ? `${errMessage}: ${errDetail}`
+                : errMessage
+            active.reject(new Error(fullError))
           }
         }
       }

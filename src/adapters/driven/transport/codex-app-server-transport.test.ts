@@ -559,4 +559,200 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
       rmSync(dir, { recursive: true, force: true })
     }
   })
+
+  it('forwards Codex agentMessage messageId/lifecycle, retry notice additionalDetails, and normalized promptTokens', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'acp-codex-retry-'))
+    const scriptPath = join(dir, 'mock-codex-retry.cjs')
+    const mockScript = `
+const readline = require('node:readline');
+const send = (frame) => process.stdout.write(JSON.stringify(frame) + '\\n');
+let turnCount = 0;
+
+readline.createInterface({ input: process.stdin }).on('line', (line) => {
+  let frame;
+  try { frame = JSON.parse(line); } catch { return; }
+  if (frame.id === undefined) return;
+  const reply = (result) => send({ id: frame.id, result });
+  switch (frame.method) {
+    case 'initialize':
+      return reply({ serverInfo: { name: 'codex-app-server', version: '0.177.1' } });
+    case 'model/list':
+      return reply({ data: [{ model: 'gpt-5.4', displayName: 'GPT-5.4', isDefault: true }] });
+    case 'account/read':
+      return reply({ account: { id: 'acc-1' }, requiresOpenaiAuth: false });
+    case 'thread/start':
+      return reply({ thread: { id: 'thr-retry' }, model: 'gpt-5.4' });
+    case 'turn/start': {
+      turnCount += 1;
+      const turnId = 'turn-' + turnCount;
+      reply({ turn: { id: turnId, status: 'inProgress' } });
+      send({ method: 'turn/started', params: { threadId: 'thr-retry', turn: { id: turnId, status: 'inProgress' } } });
+      if (turnCount === 1) {
+        send({
+          method: 'item/started',
+          params: { threadId: 'thr-retry', item: { id: 'msg-aborted', type: 'agentMessage', phase: 'commentary', text: '' } },
+        });
+        send({
+          method: 'item/agentMessage/delta',
+          params: { threadId: 'thr-retry', itemId: 'msg-aborted', delta: '这个地方' },
+        });
+        send({
+          method: 'error',
+          params: {
+            threadId: 'thr-retry',
+            turnId,
+            willRetry: true,
+            error: {
+              message: 'Reconnecting... 4/5',
+              additionalDetails: 'stream disconnected before completion: 502: you can retry your request',
+              codexErrorInfo: 'responseStreamDisconnected',
+            },
+          },
+        });
+        send({
+          method: 'item/started',
+          params: { threadId: 'thr-retry', item: { id: 'msg-final', type: 'agentMessage', phase: 'final_answer', text: '' } },
+        });
+        send({
+          method: 'item/agentMessage/delta',
+          params: { threadId: 'thr-retry', itemId: 'msg-final', delta: 'Natural English: OK' },
+        });
+        send({
+          method: 'item/completed',
+          params: { threadId: 'thr-retry', item: { id: 'msg-final', type: 'agentMessage', phase: 'final_answer', text: 'Natural English: OK' } },
+        });
+        send({
+          method: 'thread/tokenUsage/updated',
+          params: {
+            threadId: 'thr-retry',
+            tokenUsage: {
+              modelContextWindow: 272000,
+              last: {
+                totalTokens: 191000,
+                inputTokens: 190000,
+                cachedInputTokens: 186200,
+                outputTokens: 1000,
+              },
+            },
+          },
+        });
+        send({ method: 'turn/completed', params: { threadId: 'thr-retry', turn: { id: turnId, status: 'completed' } } });
+      } else {
+        send({
+          method: 'error',
+          params: {
+            threadId: 'thr-retry',
+            turnId,
+            willRetry: false,
+            error: {
+              message: 'Stream disconnected',
+              additionalDetails: '502 bad gateway after 5/5 attempts',
+            },
+          },
+        });
+      }
+      return;
+    }
+    default:
+      send({ id: frame.id, error: { code: -32601, message: 'Method not found: ' + frame.method } });
+  }
+});
+`
+    writeFileSync(scriptPath, mockScript, 'utf8')
+
+    const events: AcpSessionEvent[] = []
+    const client = new AcpClient({
+      runtime: {
+        ...codexNativeRuntimePlugin,
+        manifest: {
+          ...codexNativeRuntimePlugin.manifest,
+          command: process.execPath,
+          args: [scriptPath],
+        },
+      },
+      workspaceRoot: dir,
+      dataDir: join(dir, 'data'),
+      callbacks: {
+        onSessionEvent: (event) => events.push(event),
+      },
+    })
+
+    try {
+      expect((await client.connect()).ok).toBe(true)
+      const opened = await client.createSession({ cwd: dir })
+      expect(opened.ok).toBe(true)
+      if (!opened.ok) return
+
+      const turn1 = await opened.value.prompt('Test retry')
+      expect(turn1.ok).toBe(true)
+
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'message_item',
+          messageId: 'msg-aborted',
+          phase: 'started',
+          messagePhase: 'commentary',
+        }),
+      )
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'message_delta',
+          role: 'agent',
+          messageId: 'msg-aborted',
+          text: '这个地方',
+        }),
+      )
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'provider_notice',
+          kind: 'retry',
+          message: 'Reconnecting... 4/5',
+          detail: 'stream disconnected before completion: 502: you can retry your request',
+          willRetry: true,
+          retryAction: 'reset_pending_message',
+          attempt: 4,
+          maxAttempts: 5,
+          code: 'responseStreamDisconnected',
+        }),
+      )
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'message_delta',
+          role: 'agent',
+          messageId: 'msg-final',
+          text: 'Natural English: OK',
+        }),
+      )
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'message_item',
+          messageId: 'msg-final',
+          phase: 'completed',
+          messagePhase: 'final_answer',
+          text: 'Natural English: OK',
+        }),
+      )
+      expect(events).toContainEqual(
+        expect.objectContaining({
+          type: 'context_usage',
+          usedTokens: 191000,
+          maxTokens: 272000,
+          promptTokens: 190000,
+          inputTokens: 3800,
+          outputTokens: 1000,
+          cachedReadTokens: 186200,
+        }),
+      )
+
+      const turn2 = await opened.value.prompt('Test terminal error')
+      expect(turn2.ok).toBe(false)
+      if (!turn2.ok) {
+        expect(turn2.error.message).toContain('Stream disconnected')
+        expect(turn2.error.message).toContain('502 bad gateway after 5/5 attempts')
+      }
+    } finally {
+      await client.disconnect()
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
 })

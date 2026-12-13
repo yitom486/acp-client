@@ -333,6 +333,10 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
             const cachedReadTokens = typeof usage.cacheRead === 'number' ? usage.cacheRead : typeof usage.cachedReadTokens === 'number' ? usage.cachedReadTokens : undefined
             const cachedWriteTokens = typeof usage.cacheWrite === 'number' ? usage.cacheWrite : typeof usage.cachedWriteTokens === 'number' ? usage.cachedWriteTokens : undefined
             const totalTokens = typeof usage.totalTokens === 'number' ? usage.totalTokens : undefined
+            const promptTokens =
+              inputTokens !== undefined || cachedReadTokens !== undefined || cachedWriteTokens !== undefined
+                ? (inputTokens ?? 0) + (cachedReadTokens ?? 0) + (cachedWriteTokens ?? 0)
+                : undefined
             const usedTokens =
               totalTokens ??
               (inputTokens !== undefined || outputTokens !== undefined || cachedReadTokens !== undefined || cachedWriteTokens !== undefined
@@ -344,6 +348,7 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
               emitUpdate(sessionId, {
                 sessionUpdate: 'context_usage',
                 ...(usedTokens !== undefined ? { usedTokens } : {}),
+                ...(promptTokens !== undefined ? { promptTokens } : {}),
                 ...(inputTokens !== undefined ? { inputTokens } : {}),
                 ...(outputTokens !== undefined ? { outputTokens } : {}),
                 ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),

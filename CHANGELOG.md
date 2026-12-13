@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.8] - 2026-12-13
+
+### Fixed
+- **Codex message boundaries & retry details**: Forwarded `agent_message_item` (`started` / `completed`) and `messageId` on streamed chunks plus structured retry notices (`retryAction`, `attempt`, `maxAttempts`, `code`, `detail`) so downstream hosts isolate multi-segment replies and roll back interrupted fragments cleanly on reconnect.
+- **Normalized single-step usage & cache rates**: Emitted `promptTokens` across Codex, Claude, and Pi transports and aligned Claude SDK / stream-json `promptTokens`, `cachedReadTokens`, and `cachedWriteTokens` to the latest top-level assistant step so multi-tool turns do not inflate context or cache metrics.
+
 ## [0.4.7] - 2026-12-13
 
 ### Added

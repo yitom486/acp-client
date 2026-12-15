@@ -4,6 +4,11 @@ import { PassThrough } from 'node:stream'
 import type { AcpConfigOptionValue } from '../../../domain/contracts'
 import { isAcpPermissionOutcome } from '../../../domain/session/permission'
 import {
+  createTurnSpendAccumulator,
+  type AcpTurnSpend,
+  type TurnSpendAccumulator,
+} from '../../../domain/session/token-usage'
+import {
   ACP_SDK_REQUEST_TIMEOUT_MS, SdkRequestTimeoutError,
   type AgentRpcEndpoint, type AgentTransportPort, type LaunchAgentProcessRequest,
 } from '../../../ports'
@@ -83,6 +88,8 @@ interface ClaudeTurn {
   reject(error: unknown): void
   streamed: Set<string>
   tools: Set<string>
+  seenMessageIds: Set<string>
+  stepSpend: TurnSpendAccumulator
   userMessageId?: string
   /** Latest top-level assistant message's single-step context window usage (avoids multi-tool result.usage inflation). */
   lastAssistantContextTokens?: number
@@ -243,6 +250,16 @@ export function createClaudeAgentSdkTransport(
                 typeof msgUsage.cache_read_input_tokens === 'number' ? msgUsage.cache_read_input_tokens : undefined
               turn.lastAssistantCacheWriteTokens =
                 typeof msgUsage.cache_creation_input_tokens === 'number' ? msgUsage.cache_creation_input_tokens : undefined
+              const msgId = string(msg.id)
+              if (!msgId || !turn.seenMessageIds.has(msgId)) {
+                if (msgId) turn.seenMessageIds.add(msgId)
+                turn.stepSpend.addStep({
+                  uncachedInputTokens: stepInput,
+                  cachedReadTokens: stepCacheRead,
+                  cachedWriteTokens: stepCacheCreate,
+                  outputTokens: stepOutput,
+                })
+              }
             }
           }
           const content = msg.content
@@ -318,6 +335,27 @@ export function createClaudeAgentSdkTransport(
               : undefined)
           const singleStepCacheRead = singleStepTurn ? singleStepTurn.lastAssistantCacheReadTokens : cacheRead
           const singleStepCacheWrite = singleStepTurn ? singleStepTurn.lastAssistantCacheWriteTokens : cacheCreate
+          const costUsd = typeof frame.total_cost_usd === 'number' ? frame.total_cost_usd : undefined
+          const stepSnapshot = turn?.stepSpend.snapshot(costUsd)
+          const hasResultSpend =
+            (inputTokens ?? 0) > 0 ||
+            (outputTokens ?? 0) > 0 ||
+            (cacheRead ?? 0) > 0 ||
+            (cacheCreate ?? 0) > 0 ||
+            (costUsd ?? 0) > 0
+          const turnSpend: AcpTurnSpend | undefined = hasResultSpend
+            ? {
+                uncachedInputTokens: Math.max(0, Math.floor(inputTokens ?? 0)),
+                cachedReadTokens: Math.max(0, Math.floor(cacheRead ?? 0)),
+                cachedWriteTokens: Math.max(0, Math.floor(cacheCreate ?? 0)),
+                outputTokens: Math.max(0, Math.floor(outputTokens ?? 0)),
+                reasoningTokens: 0,
+                reasoningIncludedInOutput: true,
+                ...(stepSnapshot?.stepCount ? { stepCount: stepSnapshot.stepCount } : {}),
+                ...(costUsd !== undefined && costUsd > 0 ? { costUsd } : {}),
+                accounting: 'turn_cumulative',
+              }
+            : stepSnapshot
           update(sessionId, {
             sessionUpdate: 'context_usage',
             ...(usedTokens !== undefined ? { usedTokens } : {}),
@@ -327,7 +365,9 @@ export function createClaudeAgentSdkTransport(
             ...(outputTokens !== undefined ? { outputTokens } : {}),
             ...(singleStepCacheRead !== undefined ? { cachedReadTokens: singleStepCacheRead } : {}),
             ...(singleStepCacheWrite !== undefined ? { cachedWriteTokens: singleStepCacheWrite } : {}),
-            ...(typeof frame.total_cost_usd === 'number' ? { costUsd: frame.total_cost_usd } : {}),
+            ...(turnSpend?.stepCount !== undefined ? { stepCount: turnSpend.stepCount } : {}),
+            ...(costUsd !== undefined ? { costUsd } : {}),
+            ...(turnSpend ? { turnSpend } : {}),
           })
           session.turn = undefined
           turn?.resolve({ stopReason: mapClaudeResultStopReason(frame), result: frame, userMessageId: turn.userMessageId })
@@ -648,7 +688,14 @@ export function createClaudeAgentSdkTransport(
               prompt: [{ type: 'text', text: instructions ? `/compact ${instructions}` : '/compact' }],
             }
             const result = new Promise<TurnResult>((resolve, reject) => {
-              session.turn = { resolve, reject, streamed: new Set(), tools: new Set() }
+              session.turn = {
+                resolve,
+                reject,
+                streamed: new Set(),
+                tools: new Set(),
+                seenMessageIds: new Set(),
+                stepSpend: createTurnSpendAccumulator(true),
+              }
               try {
                 session.turn.userMessageId = sendPrompt(session, id, prompt)
               } catch (error) {

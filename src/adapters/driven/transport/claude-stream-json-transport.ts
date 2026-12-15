@@ -2,6 +2,11 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { AcpConfigOption, AcpConfigOptionValue, AcpSessionModes } from '../../../domain/contracts'
 import {
+  createTurnSpendAccumulator,
+  type AcpTurnSpend,
+  type TurnSpendAccumulator,
+} from '../../../domain/session/token-usage'
+import {
   ACP_SDK_REQUEST_TIMEOUT_MS,
   SdkRequestTimeoutError,
   type AgentInitializeResponse,
@@ -39,6 +44,8 @@ interface ActiveTurnState {
   streamedTextInTurn: boolean
   streamedThoughtInTurn: boolean
   emittedToolIds: Set<string>
+  seenMessageIds: Set<string>
+  stepSpend: TurnSpendAccumulator
   /** Latest top-level assistant message's single-step context window usage (avoids multi-tool result.usage inflation). */
   lastAssistantContextTokens?: number
   /** Single-step prompt/cache token breakdown from the same latest top-level assistant message. */
@@ -682,6 +689,16 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
                 typeof msgUsage?.cache_read_input_tokens === 'number' ? msgUsage.cache_read_input_tokens : undefined
               activeTurn.lastAssistantCacheWriteTokens =
                 typeof msgUsage?.cache_creation_input_tokens === 'number' ? msgUsage.cache_creation_input_tokens : undefined
+              const msgId = asString(message?.id)
+              if (!msgId || !activeTurn.seenMessageIds.has(msgId)) {
+                if (msgId) activeTurn.seenMessageIds.add(msgId)
+                activeTurn.stepSpend.addStep({
+                  uncachedInputTokens: stepInput,
+                  cachedReadTokens: stepCacheRead,
+                  cachedWriteTokens: stepCacheCreate,
+                  outputTokens: stepOutput,
+                })
+              }
             }
           }
           const content = message?.content
@@ -773,6 +790,26 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
               (inputTokens ?? 0) + (outputTokens ?? 0) + (cacheRead ?? 0) + (cacheCreate ?? 0)
             const singleStepCacheRead = singleStepTurn ? singleStepTurn.lastAssistantCacheReadTokens : cacheRead
             const singleStepCacheWrite = singleStepTurn ? singleStepTurn.lastAssistantCacheWriteTokens : cacheCreate
+            const stepSnapshot = activeTurn?.stepSpend.snapshot(costUsd)
+            const hasResultSpend =
+              (inputTokens ?? 0) > 0 ||
+              (outputTokens ?? 0) > 0 ||
+              (cacheRead ?? 0) > 0 ||
+              (cacheCreate ?? 0) > 0 ||
+              (costUsd ?? 0) > 0
+            const turnSpend: AcpTurnSpend | undefined = hasResultSpend
+              ? {
+                  uncachedInputTokens: Math.max(0, Math.floor(inputTokens ?? 0)),
+                  cachedReadTokens: Math.max(0, Math.floor(cacheRead ?? 0)),
+                  cachedWriteTokens: Math.max(0, Math.floor(cacheCreate ?? 0)),
+                  outputTokens: Math.max(0, Math.floor(outputTokens ?? 0)),
+                  reasoningTokens: 0,
+                  reasoningIncludedInOutput: true,
+                  ...(stepSnapshot?.stepCount ? { stepCount: stepSnapshot.stepCount } : {}),
+                  ...(costUsd !== undefined && costUsd > 0 ? { costUsd } : {}),
+                  accounting: 'turn_cumulative',
+                }
+              : stepSnapshot
             emitUpdate(sessionId, {
               sessionUpdate: 'context_usage',
               usedTokens,
@@ -782,7 +819,9 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
               ...(outputTokens !== undefined ? { outputTokens } : {}),
               ...(singleStepCacheRead !== undefined ? { cachedReadTokens: singleStepCacheRead } : {}),
               ...(singleStepCacheWrite !== undefined ? { cachedWriteTokens: singleStepCacheWrite } : {}),
+              ...(turnSpend?.stepCount !== undefined ? { stepCount: turnSpend.stepCount } : {}),
               ...(costUsd !== undefined ? { costUsd } : {}),
+              ...(turnSpend ? { turnSpend } : {}),
             })
           }
           if (activeTurn) {
@@ -880,6 +919,8 @@ export function createClaudeStreamJsonTransport(): AgentTransportPort {
             streamedTextInTurn: false,
             streamedThoughtInTurn: false,
             emittedToolIds: new Set(),
+            seenMessageIds: new Set(),
+            stepSpend: createTurnSpendAccumulator(true),
             resolve,
             reject,
             activity: options?.activity,

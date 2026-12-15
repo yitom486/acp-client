@@ -2,6 +2,11 @@ import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import type { AcpConfigOption, AcpConfigOptionValue } from '../../../domain/contracts'
 import {
+  createTurnSpendAccumulator,
+  type AcpTurnSpend,
+  type TurnSpendAccumulator,
+} from '../../../domain/session/token-usage'
+import {
   ACP_SDK_REQUEST_TIMEOUT_MS,
   SdkRequestTimeoutError,
   type AgentInitializeResponse,
@@ -33,6 +38,7 @@ interface PendingPiCommand {
 interface ActivePiTurn {
   sessionId: string
   stopReason: string
+  turnSpend: TurnSpendAccumulator
   resolve: (result: { stopReason: string }) => void
   reject: (error: Error) => void
   activity?: SdkRequestActivityController
@@ -344,7 +350,23 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
                 : undefined)
             const costObj = asRecord(usage.cost)
             const costUsd = typeof costObj?.total === 'number' ? costObj.total : typeof usage.costUsd === 'number' ? usage.costUsd : undefined
-            if (usedTokens !== undefined || costUsd !== undefined) {
+            let turnSpend: AcpTurnSpend | undefined
+            const stepSpend = {
+              uncachedInputTokens: inputTokens,
+              cachedReadTokens,
+              cachedWriteTokens,
+              outputTokens,
+              costUsd,
+            }
+            if (activeTurn) {
+              activeTurn.turnSpend.addStep(stepSpend)
+              turnSpend = activeTurn.turnSpend.snapshot()
+            } else {
+              const single = createTurnSpendAccumulator(false)
+              single.addStep(stepSpend)
+              turnSpend = single.snapshot()
+            }
+            if (usedTokens !== undefined || costUsd !== undefined || turnSpend !== undefined) {
               emitUpdate(sessionId, {
                 sessionUpdate: 'context_usage',
                 ...(usedTokens !== undefined ? { usedTokens } : {}),
@@ -353,7 +375,9 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
                 ...(outputTokens !== undefined ? { outputTokens } : {}),
                 ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
                 ...(cachedWriteTokens !== undefined ? { cachedWriteTokens } : {}),
+                ...(turnSpend?.stepCount !== undefined ? { stepCount: turnSpend.stepCount } : {}),
                 ...(costUsd !== undefined ? { costUsd } : {}),
+                ...(turnSpend ? { turnSpend } : {}),
               })
             }
           }
@@ -451,6 +475,7 @@ export function createPiJsonlRpcTransport(): AgentTransportPort {
           const state: ActivePiTurn = {
             sessionId,
             stopReason: 'end_turn',
+            turnSpend: createTurnSpendAccumulator(false),
             resolve,
             reject,
             activity: options?.activity,

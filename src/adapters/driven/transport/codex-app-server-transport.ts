@@ -1,6 +1,14 @@
 import type { ChildProcessWithoutNullStreams } from 'node:child_process'
 import type { AcpConfigOption, AcpConfigOptionValue, AcpSessionModes } from '../../../domain/contracts'
 import {
+  createTurnSpendAccumulator,
+  normalizeCodexRawUsage,
+  resolveCodexUsageDelta,
+  type AcpTurnSpend,
+  type CodexRawUsage,
+  type TurnSpendAccumulator,
+} from '../../../domain/session/token-usage'
+import {
   ACP_SDK_REQUEST_TIMEOUT_MS,
   SdkRequestTimeoutError,
   type AgentInitializeResponse,
@@ -481,6 +489,7 @@ interface ActiveTurnWaiter {
   turnId?: string
   cancelRequested?: boolean
   interruptSent?: boolean
+  turnSpend: TurnSpendAccumulator
   resolve: (result: { stopReason: string; turn?: unknown }) => void
   reject: (error: Error) => void
   activity?: SdkRequestActivityController
@@ -504,6 +513,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
       let cachedModels: CodexModelEntry[] = []
       const sessionOptions = new Map<string, CodexSessionState>()
       const activeTurns = new Map<string, ActiveTurnWaiter>()
+      const threadTokenTotals = new Map<string, CodexRawUsage>()
       const modelAudio = (model?: string) => {
         const entry = model
           ? cachedModels.find(m => m.id === model || m.catalogId === model)
@@ -602,6 +612,9 @@ export function createCodexAppServerTransport(): AgentTransportPort {
 
         if (method === 'thread/tokenUsage/updated') {
           const usage = asRecord(params.tokenUsage) ?? asRecord(params.usage) ?? params
+          const totalUsage = normalizeCodexRawUsage(usage.total)
+          const lastUsage = normalizeCodexRawUsage(usage.last)
+          const fallbackUsage = !totalUsage && !lastUsage ? normalizeCodexRawUsage(usage) : null
           const last = asRecord(usage.last) ?? asRecord(usage.total) ?? usage
           const total =
             typeof last.totalTokens === 'number'
@@ -629,6 +642,12 @@ export function createCodexAppServerTransport(): AgentTransportPort {
                 : typeof last.cachedReadTokens === 'number'
                   ? last.cachedReadTokens
                   : undefined
+          const reasoningTokens =
+            typeof last.reasoningOutputTokens === 'number'
+              ? last.reasoningOutputTokens
+              : typeof last.reasoning_output_tokens === 'number'
+                ? last.reasoning_output_tokens
+                : undefined
           // OpenAI / Codex Responses API `inputTokens` already includes `cachedInputTokens`.
           // Expose `promptTokens` as the full prompt total and normalize `inputTokens` to
           // uncached input so every transport shares one invariant with Claude & Pi.
@@ -645,7 +664,45 @@ export function createCodexAppServerTransport(): AgentTransportPort {
                 : undefined
           const usedTokens =
             total ?? (rawInputTokens !== undefined ? rawInputTokens + (outputTokens ?? 0) : undefined)
-          if (usedTokens !== undefined || maxTokens !== undefined) {
+
+          const prevTotals = threadTokenTotals.get(threadId) ?? null
+          const resolution = resolveCodexUsageDelta(
+            totalUsage,
+            lastUsage ?? fallbackUsage,
+            prevTotals,
+          )
+          let turnSpend: AcpTurnSpend | undefined
+          if (resolution) {
+            if (resolution.nextTotals) {
+              threadTokenTotals.set(threadId, resolution.nextTotals)
+            }
+            if (resolution.kind === 'event') {
+              const clampedCache = Math.min(
+                resolution.delta.cachedInputTokens,
+                resolution.delta.inputTokens,
+              )
+              const stepSpend = {
+                uncachedInputTokens: Math.max(0, resolution.delta.inputTokens - clampedCache),
+                cachedReadTokens: clampedCache,
+                outputTokens: resolution.delta.outputTokens,
+                reasoningTokens: resolution.delta.reasoningOutputTokens,
+              }
+              if (active) {
+                active.turnSpend.addStep(stepSpend)
+                turnSpend = active.turnSpend.snapshot()
+              } else {
+                const single = createTurnSpendAccumulator(true)
+                single.addStep(stepSpend)
+                turnSpend = single.snapshot()
+              }
+            } else if (active) {
+              turnSpend = active.turnSpend.snapshot()
+            }
+          } else if (active) {
+            turnSpend = active.turnSpend.snapshot()
+          }
+
+          if (usedTokens !== undefined || maxTokens !== undefined || turnSpend !== undefined) {
             emitUpdate(threadId, {
               sessionUpdate: 'context_usage',
               ...(usedTokens !== undefined ? { usedTokens } : {}),
@@ -654,6 +711,9 @@ export function createCodexAppServerTransport(): AgentTransportPort {
               ...(inputTokens !== undefined ? { inputTokens } : {}),
               ...(outputTokens !== undefined ? { outputTokens } : {}),
               ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
+              ...(reasoningTokens !== undefined ? { reasoningTokens, reasoningIncludedInOutput: true } : {}),
+              ...(turnSpend?.stepCount !== undefined ? { stepCount: turnSpend.stepCount } : {}),
+              ...(turnSpend ? { turnSpend } : {}),
             })
           }
           return
@@ -1245,6 +1305,7 @@ export function createCodexAppServerTransport(): AgentTransportPort {
         const turnPromise = new Promise<{ stopReason: string; turn?: unknown }>((resolve, reject) => {
           const waiter: ActiveTurnWaiter = {
             threadId,
+            turnSpend: createTurnSpendAccumulator(true),
             resolve,
             reject,
             activity: options?.activity,

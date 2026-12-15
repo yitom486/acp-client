@@ -30,6 +30,7 @@ export * from './domain/session/prompt-blocks'
 export * from './domain/session/quota'
 export * from './domain/session/session-capabilities'
 export * from './domain/session/session-events'
+export * from './domain/session/token-usage'
 export * from './domain/transport/connection-health'
 
 // ── Curated Application Errors & MCP Recovery ──

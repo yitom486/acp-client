@@ -217,6 +217,16 @@ describe('optional Claude Agent SDK runtime', () => {
           inputTokens: 300,
           outputTokens: 100,
           costUsd: 0.02,
+          turnSpend: {
+            uncachedInputTokens: 300,
+            cachedReadTokens: 50,
+            cachedWriteTokens: 10,
+            outputTokens: 100,
+            reasoningTokens: 0,
+            reasoningIncludedInOutput: true,
+            costUsd: 0.02,
+            accounting: 'turn_cumulative',
+          },
         }),
       )
     } finally {

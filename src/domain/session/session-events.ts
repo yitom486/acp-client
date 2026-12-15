@@ -1,5 +1,6 @@
 import type { AcpConfigOption, AppError } from '../contracts'
 import { parseAcpConfigOptions } from './config-options'
+import { normalizeAcpTurnSpend, type AcpTurnSpend } from './token-usage'
 
 export type AcpPromptStopReason = 'end_turn' | 'max_tokens' | 'max_turn_requests' | 'refusal' | 'cancelled'
 export type AcpToolCallStatus = 'pending' | 'in_progress' | 'completed' | 'failed'
@@ -45,7 +46,12 @@ type SessionUpdateEvent = { sessionId: string; raw: Record<string, unknown>; isR
       outputTokens?: number
       cachedReadTokens?: number
       cachedWriteTokens?: number
+      reasoningTokens?: number
+      reasoningIncludedInOutput?: boolean
+      stepCount?: number
       costUsd?: number
+      /** Authoritative cumulative spend across all LLM steps in the current turn. */
+      turnSpend?: AcpTurnSpend
     }
   | { type: 'plan_proposed'; text?: string }
   | { type: 'thread_goal'; state: 'set' | 'cleared'; goal?: Record<string, unknown> }
@@ -181,6 +187,7 @@ export function normalizeSessionUpdate(
     }
   }
   if (updateType === 'context_usage') {
+    const turnSpend = normalizeAcpTurnSpend(update?.turnSpend)
     return {
       ...base,
       type: 'context_usage',
@@ -191,7 +198,13 @@ export function normalizeSessionUpdate(
       ...(typeof update?.outputTokens === 'number' ? { outputTokens: update.outputTokens } : {}),
       ...(typeof update?.cachedReadTokens === 'number' ? { cachedReadTokens: update.cachedReadTokens } : {}),
       ...(typeof update?.cachedWriteTokens === 'number' ? { cachedWriteTokens: update.cachedWriteTokens } : {}),
+      ...(typeof update?.reasoningTokens === 'number' ? { reasoningTokens: update.reasoningTokens } : {}),
+      ...(typeof update?.reasoningIncludedInOutput === 'boolean'
+        ? { reasoningIncludedInOutput: update.reasoningIncludedInOutput }
+        : {}),
+      ...(typeof update?.stepCount === 'number' ? { stepCount: update.stepCount } : {}),
       ...(typeof update?.costUsd === 'number' ? { costUsd: update.costUsd } : {}),
+      ...(turnSpend ? { turnSpend } : {}),
     }
   }
   if (updateType === 'plan_proposed') {
@@ -267,16 +280,82 @@ export function normalizePromptResponseUsage(
       : typeof usage.cache_creation_input_tokens === 'number'
         ? usage.cache_creation_input_tokens
         : undefined
+  const reasoningTokens =
+    typeof usage.reasoningTokens === 'number'
+      ? usage.reasoningTokens
+      : typeof usage.reasoning_tokens === 'number'
+        ? usage.reasoning_tokens
+        : typeof usage.thoughtTokens === 'number'
+          ? usage.thoughtTokens
+          : typeof usage.thought_tokens === 'number'
+            ? usage.thought_tokens
+            : undefined
+  const costRec = asRecord(usage.cost)
+  const costUsd =
+    typeof usage.costUsd === 'number'
+      ? usage.costUsd
+      : typeof usage.cost_usd === 'number'
+        ? usage.cost_usd
+        : typeof costRec?.amount === 'number'
+          ? costRec.amount
+          : undefined
   if (
     usedTokens === undefined &&
     promptTokens === undefined &&
     inputTokens === undefined &&
     outputTokens === undefined &&
     cachedReadTokens === undefined &&
-    cachedWriteTokens === undefined
+    cachedWriteTokens === undefined &&
+    reasoningTokens === undefined &&
+    costUsd === undefined
   ) {
     return undefined
   }
+  const cRead = Math.max(0, Math.floor(cachedReadTokens ?? 0))
+  const cWrite = Math.max(0, Math.floor(cachedWriteTokens ?? 0))
+  const out = Math.max(0, Math.floor(outputTokens ?? 0))
+  const reason = Math.max(0, Math.floor(reasoningTokens ?? 0))
+  const rawIn = Math.max(0, Math.floor(inputTokens ?? 0))
+  const pTokens = Math.max(0, Math.floor(promptTokens ?? 0))
+  const tot = Math.max(0, Math.floor(usedTokens ?? 0))
+  let uncachedIn = 0
+  if (rawIn > 0) {
+    if (cRead > 0) {
+      const exclusivePrompt = pTokens > 0 && Math.abs(rawIn + cRead + cWrite - pTokens) <= 1
+      const exclusiveTotal = tot > 0 && Math.abs(rawIn + cRead + cWrite + out + reason - tot) <= 1
+      if (exclusivePrompt || exclusiveTotal) {
+        uncachedIn = rawIn
+      } else {
+        const inclusive =
+          (pTokens > 0 && rawIn >= cRead && rawIn >= pTokens) ||
+          (tot > 0 && rawIn >= cRead && rawIn + cRead > tot)
+        uncachedIn = inclusive ? Math.max(0, rawIn - cRead) : rawIn
+      }
+    } else {
+      uncachedIn = rawIn
+    }
+  } else if (pTokens > 0) {
+    uncachedIn = Math.max(0, pTokens - cRead - cWrite)
+  }
+  // If totalTokens matches input+output without adding reasoning, reasoning is already inside output.
+  const reasoningIncludedInOutput =
+    reason > 0 &&
+    tot > 0 &&
+    Math.abs(uncachedIn + cRead + cWrite + out - tot) <= 1 &&
+    Math.abs(uncachedIn + cRead + cWrite + out + reason - tot) > 1
+  const turnSpend: AcpTurnSpend | undefined =
+    uncachedIn > 0 || cRead > 0 || cWrite > 0 || out > 0 || reason > 0 || (costUsd !== undefined && costUsd > 0)
+      ? {
+          uncachedInputTokens: uncachedIn,
+          cachedReadTokens: cRead,
+          cachedWriteTokens: cWrite,
+          outputTokens: out,
+          reasoningTokens: reason,
+          reasoningIncludedInOutput,
+          ...(costUsd !== undefined && costUsd > 0 ? { costUsd } : {}),
+          accounting: 'turn_cumulative',
+        }
+      : undefined
   return {
     type: 'context_usage',
     sessionId,
@@ -287,6 +366,10 @@ export function normalizePromptResponseUsage(
     ...(outputTokens !== undefined ? { outputTokens } : {}),
     ...(cachedReadTokens !== undefined ? { cachedReadTokens } : {}),
     ...(cachedWriteTokens !== undefined ? { cachedWriteTokens } : {}),
+    ...(reasoningTokens !== undefined ? { reasoningTokens } : {}),
+    ...(reason > 0 ? { reasoningIncludedInOutput } : {}),
+    ...(costUsd !== undefined ? { costUsd } : {}),
+    ...(turnSpend ? { turnSpend } : {}),
   }
 }
 

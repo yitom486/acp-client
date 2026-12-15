@@ -741,6 +741,14 @@ readline.createInterface({ input: process.stdin }).on('line', (line) => {
           inputTokens: 3800,
           outputTokens: 1000,
           cachedReadTokens: 186200,
+          turnSpend: expect.objectContaining({
+            uncachedInputTokens: 3800,
+            cachedReadTokens: 186200,
+            outputTokens: 1000,
+            reasoningIncludedInOutput: true,
+            stepCount: 1,
+            accounting: 'turn_cumulative',
+          }),
         }),
       )
 

@@ -42,6 +42,15 @@ describe('session-events context_usage & cache token normalization', () => {
       outputTokens: 25,
       cachedReadTokens: 11904,
       cachedWriteTokens: 28,
+      turnSpend: {
+        uncachedInputTokens: 77,
+        cachedReadTokens: 11904,
+        cachedWriteTokens: 28,
+        outputTokens: 25,
+        reasoningTokens: 0,
+        reasoningIncludedInOutput: false,
+        accounting: 'turn_cumulative',
+      },
     })
 
     expect(

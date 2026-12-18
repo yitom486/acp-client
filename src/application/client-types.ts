@@ -4,7 +4,7 @@ import type {
   AcpSessionRestorePolicy, AppResourceReport,
 } from '../domain/contracts'
 import type { AcpCodeMode } from '../domain/session/code-mode'
-import type { AcpTrustedMcpRule } from '../domain/session/permission'
+import type { AcpPermissionMode, AcpTrustedMcpRule } from '../domain/session/permission'
 import type { AcpSessionEventListener } from '../domain/session/session-events'
 import type { AcpMcpHealthMonitor } from '../domain/transport/connection-health'
 import type {
@@ -78,6 +78,8 @@ export interface AcpCompactSessionOptions {
 }
 
 export interface AcpCreateSessionOptions {
+  /** Host approval policy for this session. Defaults to manual, independent of agent mode. */
+  permissionMode?: AcpPermissionMode
   /** Provider-specific startup options for a native transport, including Codex dynamic tools. */
   nativeOptions?: Record<string, unknown>
   resumeSessionId?: string | null

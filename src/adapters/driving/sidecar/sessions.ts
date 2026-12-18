@@ -1,4 +1,4 @@
-import type { AcpTrustedMcpRule } from '../../../domain/session/permission'
+import { isAcpPermissionMode, type AcpTrustedMcpRule } from '../../../domain/session/permission'
 import type { AcpSessionHandle } from '../sdk/acp-client'
 import type { SidecarConnection } from './connection'
 import { extractModelOptions } from './model-options'
@@ -69,6 +69,10 @@ export class SidecarSessions {
           }
 
           const { resumeSessionId, restorePolicy, mcpServers, trustedMcpTools, codeMode, suppressReplayUpdates, nativeOptions } = params ?? {}
+          const permissionMode = params?.permissionMode
+          if (permissionMode !== undefined && !isAcpPermissionMode(permissionMode)) {
+            return sendError(id, -32602, 'Invalid permissionMode')
+          }
           let parsedTrustedMcpTools: AcpTrustedMcpRule[] | undefined
           if (trustedMcpTools !== undefined) {
             const parsed = parseSidecarTrustedMcpRules(trustedMcpTools)
@@ -79,6 +83,7 @@ export class SidecarSessions {
             parsedTrustedMcpTools = parsed
           }
           const sessionResult = await current.createSession({
+            permissionMode,
             resumeSessionId: resumeSessionId ?? null,
             restorePolicy,
             mcpServers: mcpServers ?? [],
@@ -170,6 +175,17 @@ export class SidecarSessions {
         } catch (err: any) {
           sendError(id, -32000, err?.message ?? String(err))
         }
+        break
+      }
+
+      case 'session/set_permission_mode': {
+        const { sessionId, permissionMode } = params ?? {}
+        if (!isAcpPermissionMode(permissionMode)) return sendError(id, -32602, 'Invalid permissionMode')
+        const entry = this.active.get(sessionId)
+        if (!entry) return sendSessionUnavailable(id, 'configure', sessionId)
+        const res = entry.handle.setPermissionMode(permissionMode)
+        if (!res.ok) return sendClientError(id, res.error, -32006)
+        sendResponse(id, { success: true })
         break
       }
 

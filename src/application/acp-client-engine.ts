@@ -1,6 +1,6 @@
 import type { AcpAgentQuota, AcpConnectionStatus, AcpListSessionsOptions, AcpSessionPage, AppError, AppResourceReport, Result } from '../domain/contracts'
 import type { AcpAvailableCommand } from '../domain/session/available-commands'
-import type { AcpTrustedMcpRule } from '../domain/session/permission'
+import type { AcpPermissionMode, AcpTrustedMcpRule } from '../domain/session/permission'
 import type { AcpAgentCapabilities } from '../domain/session/session-capabilities'
 import type { AcpSessionEventListener } from '../domain/session/session-events'
 import type { AcpRuntimePlugin, AgentInitializeResponse } from '../ports'
@@ -186,6 +186,10 @@ export class AcpClientEngine {
     options?: AcpCompactSessionOptions,
   ): Promise<Result<unknown, AppError>> {
     return this.sessions.compactSession(sessionId, options)
+  }
+
+  setSessionPermissionMode(sessionId: string, mode: AcpPermissionMode): Result<void, AppError> {
+    return this.sessions.setSessionPermissionMode(sessionId, mode)
   }
 
   setSessionTrustedMcpTools(sessionId: string, rules: AcpTrustedMcpRule[]): Result<void, AppError> {

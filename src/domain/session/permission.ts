@@ -1,5 +1,11 @@
 import type { AcpPermissionOutcome } from '../contracts'
 
+export type AcpPermissionMode = 'manual' | 'session' | 'auto'
+
+export function isAcpPermissionMode(value: unknown): value is AcpPermissionMode {
+  return value === 'manual' || value === 'session' || value === 'auto'
+}
+
 export type AcpPermissionRequestKind = 'permission' | 'question' | 'elicitation'
 
 export interface AcpPermissionSecurityWarning {
@@ -59,6 +65,24 @@ export function isAcpPermissionOutcome(
   if (typeof value.optionId !== 'string' || value.optionId.length === 0) return false
   if (value.answers !== undefined) return true
   return permissionOptions(params).some((option) => permissionOptionId(option) === value.optionId)
+}
+
+// Never guess among multiple choices or grant permanent access.
+export function singleUseAllowId(params: Record<string, unknown>): string | null {
+  if (!Array.isArray(params.options)) return null
+  const ids = new Set<string>()
+  let allow: string | null = null
+  for (const option of params.options) {
+    if (!option || typeof option !== 'object') return null
+    const id = permissionOptionId(option)
+    if (!id?.trim() || ids.has(id)) return null
+    ids.add(id)
+    if (option.kind === 'allow_once') {
+      if (allow !== null) return null
+      allow = id
+    }
+  }
+  return allow
 }
 
 /** Find an allow option after user approval, preferring a one-time grant. */
@@ -149,10 +173,7 @@ export function matchTrustedMcpToolPermission(
   const rawName = toolCall?.name
   if (typeof rawName !== 'string' || !rawName) return null
 
-  const allowOnce = permissionOptions(params).find(
-    (entry) => entry.kind === 'allow_once' && permissionOptionId(entry) !== null,
-  )
-  const optionId = allowOnce ? permissionOptionId(allowOnce) : null
+  const optionId = singleUseAllowId(params)
   if (!optionId) return null
 
   const registered = options?.registeredServers

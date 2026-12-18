@@ -92,9 +92,10 @@ await writeFile(fixture, String.raw`
       pending.set(permissionId, id);
       send({ id: permissionId, method: 'session/request_permission', params: {
         sessionId: params.sessionId,
-        toolCall: { toolCallId: 'tool-' + id, title: 'Execute fixture command', kind: 'execute' },
+        toolCall: { toolCallId: 'tool-' + id, name: 'fixture', rawInput: { command: params.prompt[0].text }, title: 'Execute fixture command', kind: 'execute' },
         options: [
-          { optionId: 'allow', name: 'Allow once', kind: 'allow_once' },
+          { optionId: 'allow', name: 'Allow once', kind: 'allow_once',
+            ...(params.prompt[0].text === 'warning' ? { _meta: { 'agy.security.warning': { title: 'Needs review' } } } : {}) },
           { optionId: 'deny', name: 'Deny once', kind: 'reject_once' },
         ],
       } });
@@ -224,6 +225,35 @@ try {
     message.params.type === 'prompt_finished' && message.params.stopReason === 'cancelled')).params.sessionId, sessionId)
   assert.equal((await choose(request.requestId, 'allow')).error.code, -32007)
 
+  const setPolicy = permissionMode => rpc('session/set_permission_mode', { sessionId, permissionMode })
+  assert.equal((await setPolicy('bogus')).error.code, -32602)
+  assert.equal((await setPolicy('session')).result.success, true)
+  const first = startPrompt()
+  const manual = await permission()
+  assert.equal((await choose(manual.requestId, 'allow')).result.success, true)
+  assert.equal((await reply(first)).result.result._meta.permission.optionId, 'allow')
+  assert.equal((await reply(startPrompt())).result.result._meta.permission.optionId, 'allow')
+  const different = send('session/prompt', { sessionId, promptText: 'Different command' })
+  assert.equal((await choose((await permission()).requestId, 'deny')).result.success, true)
+  assert.equal((await reply(different)).result.result._meta.permission.optionId, 'deny')
+  assert.equal((await setPolicy('auto')).result.success, true)
+  const automatic = await rpc('session/prompt', { sessionId, promptText: 'One more command' })
+  assert.equal(automatic.result.result._meta.permission.optionId, 'allow')
+  const warned = send('session/prompt', { sessionId, promptText: 'warning' })
+  const warning = await permission()
+  assert.equal(warning.securityWarning.title, 'Needs review')
+  assert.equal((await choose(warning.requestId, 'deny')).result.success, true)
+  assert.equal((await reply(warned)).result.result._meta.permission.optionId, 'deny')
+  assert.equal((await setPolicy('manual')).result.success, true)
+
+  // Returning to session mode must not revive grants from a previous policy.
+  assert.equal((await setPolicy('session')).result.success, true)
+  for (let i = 0; i < 2; i++) {
+    const repeated = startPrompt()
+    assert.equal((await choose((await permission()).requestId, 'deny')).result.success, true)
+    assert.equal((await reply(repeated)).result.result._meta.permission.optionId, 'deny')
+  }
+
   const pendingPrompt = startPrompt()
   const pending = await permission()
   const earlier = send('client/connect', connectOptions('earlier'))
@@ -238,7 +268,10 @@ try {
   assert.equal((await reply(later)).result.initResponse.agentInfo.name, 'later')
   assert.equal((await choose(pending.requestId, 'allow')).error.code, -32007)
 
-  const laterSession = (await rpc('session/open', {})).result.sessionId
+  assert.equal((await rpc('session/open', { permissionMode: true })).error.code, -32602)
+  const laterSession = (await rpc('session/open', { permissionMode: 'auto' })).result.sessionId
+  const unattended = await rpc('session/prompt', { sessionId: laterSession, promptText: 'Unattended' })
+  assert.equal(unattended.result.result._meta.permission.optionId, 'allow')
   const terminal = (await rpc('agent/request', { method: 'fixture/terminal' })).result.result.result
   assert.equal(typeof terminal.terminalId, 'string')
   assert.equal((await rpc('agent/request', { method: 'fixture/no_params' })).result.result.omitted, false)
@@ -251,6 +284,10 @@ try {
   const restored = (await rpc('session/open', { resumeSessionId: laterSession, restorePolicy: 'restore-only' })).result
   assert.equal(restored.openReport.sessionRestored, true)
   assert.equal(restored.openReport.restoreMethod, 'resume')
+  // Same native ID, fresh policy after close and resume.
+  const resumedPrompt = send('session/prompt', { sessionId: laterSession, promptText: 'Unattended' })
+  assert.equal((await choose((await permission()).requestId, 'deny')).result.success, true)
+  assert.equal((await reply(resumedPrompt)).result.result._meta.permission.optionId, 'deny')
   assert.equal((await rpc('session/delete', { sessionId: laterSession })).error.data.stage, 'delete_session')
   assert.equal((await rpc('session/delete', { sessionId: laterSession })).result.success, true)
   assert.deepEqual((await rpc('session/list', {})).result.sessions, [])

@@ -185,7 +185,7 @@ describe('AcpClient session-scoped trustedMcpTools & modes', () => {
       const targetTool = (ctx.params.prompt[0] as { text?: string })?.text ?? ''
       const res = await registeredPermissionHandler?.({
         sessionId: ctx.params.sessionId,
-        toolCall: { toolCallId: 'tc-1', name: targetTool, title: `Run ${targetTool}`, kind: 'other' },
+        toolCall: { toolCallId: 'tc-1', name: targetTool, rawInput: { path: targetTool }, title: `Run ${targetTool}`, kind: 'other' },
         options: [
           { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
           { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
@@ -293,5 +293,19 @@ describe('AcpClient session-scoped trustedMcpTools & modes', () => {
       optionId: 'deny',
     })
     expect(promptedTools).toEqual(['mcp_montree_montree_ping', 'run_command', 'mcp_montree_montree_ping'])
+
+    const run = async (tool: string) => {
+      const result = await opened.value.prompt(tool)
+      if (!result.ok) throw new Error(result.error.message)
+      return (result.value as any)._meta.permissionResult.optionId
+    }
+    expect(opened.value.setPermissionMode('auto').ok).toBe(true)
+    expect(await run('run_command')).toBe('allow')
+    expect(await run('read_file')).toBe('allow')
+    expect(promptedTools).toHaveLength(3)
+    expect(opened.value.setPermissionMode('unknown' as never).ok).toBe(false)
+    expect(opened.value.setPermissionMode('manual').ok).toBe(true)
+    expect(await run('run_command')).toBe('deny')
+    expect(promptedTools).toHaveLength(4)
   })
 })

@@ -7,6 +7,8 @@ import { AvailableCommandsCache, type AcpAvailableCommand } from '../domain/sess
 import {
   extractMcpServerNames,
   matchTrustedMcpToolPermission,
+  isAcpPermissionMode,
+  type AcpPermissionMode,
   type AcpTrustedMcpRule,
 } from '../domain/session/permission'
 import { buildPromptContentBlocks } from '../domain/session/prompt-blocks'
@@ -31,6 +33,7 @@ import type {
 import { clientError, rpcFailure } from './client-error'
 import { ElicitationCoordinator } from './elicitation-coordinator'
 import { AcpMcpRecoveryCancelledError, AcpMcpSessionRecovery } from './mcp-session-recovery'
+import { eligibleForApproval, SessionApprovals } from './session-approvals'
 import { PermissionCoordinator } from './permission-coordinator'
 import { AcpSessionRestoreError, restoreOrCreateAcpSession } from './session-open'
 
@@ -58,12 +61,14 @@ export class ClientSessions {
   private readonly permissions = new PermissionCoordinator()
   private readonly elicitations = new ElicitationCoordinator()
   private readonly mcpRecovery: AcpMcpSessionRecovery
+  private readonly cancelling = new Set<string>()
   private readonly inflightTrackers = new Map<string, SdkRequestActivityController>()
   private readonly sessionLedger = new Map<string, ResourceSession>()
   private readonly nativeSessionOptions = new Map<string, Record<string, unknown>>()
-  private readonly trustedMcpBySession = new Map<
+  private readonly permissionBySession = new Map<
     string,
     {
+      approvals: SessionApprovals
       rules: AcpTrustedMcpRule[]
       registeredServers: Set<string>
       mcpHealth?: AcpMcpHealthMonitor
@@ -140,7 +145,7 @@ export class ClientSessions {
     this.mcpRecovery.reset()
   }
 
-  onPermission(payload: Parameters<AgentTransportHandlers['onPermission']>[0]) {
+  async onPermission(payload: Parameters<AgentTransportHandlers['onPermission']>[0]) {
     let normalized = payload.normalized
     const transform = this.config.plugin.dialect?.transformPermissionRequest
     if (!normalized && transform) {
@@ -151,15 +156,27 @@ export class ClientSessions {
           params: payload.params,
         })
       } catch (error) {
+        normalized = { kind: 'permission', nonAutoApprovable: true }
         this.config.log('warn', 'Runtime dialect transformPermissionRequest failed', error)
       }
     }
 
     const effectiveParams = normalized?.params ?? payload.params
-    if (!payload.signal.aborted && payload.sessionId && normalized?.nonAutoApprovable !== true) {
-      const trust = this.trustedMcpBySession.get(payload.sessionId)
+    const id = payload.sessionId
+    if (payload.signal.aborted || (id && this.cancelling.has(id))) return { outcome: 'cancelled' as const }
+    const trust = id &&
+      (effectiveParams.sessionId === undefined || effectiveParams.sessionId === id) &&
+      (payload.params.sessionId === undefined || payload.params.sessionId === id) &&
+      eligibleForApproval(payload.params, normalized) && eligibleForApproval(effectiveParams)
+      ? this.permissionBySession.get(id) : undefined
+    const tracker = id ? this.inflightTrackers.get(id) : undefined
+    const decision = tracker ? trust?.approvals.evaluate(effectiveParams) : undefined
+    if (decision?.granted) {
+      this.config.log('info', 'permission.approved', { sessionId: id, mode: trust?.approvals.mode })
+      return { outcome: 'selected' as const, optionId: decision.optionId }
+    }
+    if (trust) {
       if (
-        trust &&
         trust.rules.length > 0 &&
         trust.registeredServers.size > 0 &&
         (!trust.mcpHealth || trust.mcpHealth.hasDiscoveredClient)
@@ -174,14 +191,19 @@ export class ClientSessions {
             toolName: matched.toolName,
             optionId: matched.optionId,
           })
-          return Promise.resolve({ outcome: 'selected' as const, optionId: matched.optionId })
+          return { outcome: 'selected' as const, optionId: matched.optionId }
         }
       }
     }
-    return this.permissions.handleRequest(this.config.callbacks.onPermissionRequest, {
+    const outcome = await this.permissions.handleRequest(this.config.callbacks.onPermissionRequest, {
       ...payload,
       ...(normalized ? { normalized } : {}),
     })
+    if (id && decision?.remember && outcome.outcome === 'selected' && outcome.optionId === decision.optionId &&
+      !outcome.answers && !payload.signal.aborted && tracker === this.inflightTrackers.get(id) && !this.cancelling.has(id)) {
+      decision.remember()
+    }
+    return outcome
   }
 
   onElicitation(payload: Parameters<NonNullable<AgentTransportHandlers['onElicitation']>>[0]) {
@@ -308,6 +330,9 @@ export class ClientSessions {
     if (options?.mcpServers !== undefined && !Array.isArray(options.mcpServers)) {
       return err(clientError('open_session', 'INVALID_ARGUMENT', 'mcpServers must be an array'))
     }
+    if (options?.permissionMode !== undefined && !isAcpPermissionMode(options.permissionMode)) {
+      return err(clientError('open_session', 'INVALID_ARGUMENT', 'Invalid permissionMode'))
+    }
     if (options?.trustedMcpTools !== undefined && !Array.isArray(options.trustedMcpTools)) {
       return err(clientError('open_session', 'INVALID_ARGUMENT', 'trustedMcpTools must be an array'))
     }
@@ -382,7 +407,8 @@ export class ClientSessions {
         nativeRules: openResult.nativeSessionAccepted,
       }
       this.sessionLedger.set(openResult.sessionId, resourceSession)
-      this.trustedMcpBySession.set(openResult.sessionId, {
+      this.permissionBySession.set(openResult.sessionId, {
+        approvals: new SessionApprovals(options?.permissionMode),
         rules: openResult.mcpServersAccepted && options?.trustedMcpTools ? [...options.trustedMcpTools] : [],
         registeredServers: openResult.mcpServersAccepted ? extractMcpServerNames(mcpServers) : new Set(),
         mcpHealth: options?.mcpHealth,
@@ -481,7 +507,7 @@ export class ClientSessions {
       if (generation !== this.connection.generation) return err(clientError(stage, 'CANCELLED', 'Connection changed during request'))
       this.sessionLedger.delete(sessionId)
       this.nativeSessionOptions.delete(sessionId)
-      this.trustedMcpBySession.delete(sessionId)
+      this.permissionBySession.delete(sessionId)
       this.endedSessions.add(sessionId)
       this.resources.forgetSession(sessionId)
       this.commandsCache.delete(sessionId)
@@ -610,7 +636,10 @@ export class ClientSessions {
         }),
       )
     } finally {
-      if (generation === this.connection.generation) this.inflightTrackers.delete(sessionId)
+      if (generation === this.connection.generation) {
+        this.cancelling.delete(sessionId)
+        this.inflightTrackers.delete(sessionId)
+      }
     }
   }
 
@@ -626,6 +655,7 @@ export class ClientSessions {
     if (!endpoint || !this.connection.isConnected) return err(clientError('cancel', 'ACP_NOT_CONNECTED', 'Agent is not connected'))
     const unavailable = this.sessionOperationError('cancel', sessionId)
     if (unavailable) return err(unavailable)
+    if (this.inflightTrackers.has(sessionId)) this.cancelling.add(sessionId)
     this.mcpRecovery.cancel(sessionId)
     const generation = this.connection.generation
     try {
@@ -718,8 +748,9 @@ export class ClientSessions {
     this.sessionLedger.set(forkedId, resourceSession)
     const nativeOptions = this.nativeSessionOptions.get(sessionId)
     if (nativeOptions) this.nativeSessionOptions.set(forkedId, nativeOptions)
-    const prevTrusted = this.trustedMcpBySession.get(sessionId)
-    this.trustedMcpBySession.set(forkedId, {
+    const prevTrusted = this.permissionBySession.get(sessionId)
+    this.permissionBySession.set(forkedId, {
+      approvals: new SessionApprovals(),
       rules: prevTrusted ? [...prevTrusted.rules] : [],
       registeredServers: prevTrusted ? new Set(prevTrusted.registeredServers) : new Set(),
       mcpHealth: prevTrusted?.mcpHealth,
@@ -806,6 +837,16 @@ export class ClientSessions {
    * Update client-side trusted MCP auto-approval rules for an active session
    * without restarting the agent process.
    */
+  setSessionPermissionMode(sessionId: string, mode: AcpPermissionMode): Result<void, AppError> {
+    if (!isAcpPermissionMode(mode)) return err(clientError('configure', 'INVALID_ARGUMENT', 'Invalid permissionMode'))
+    const unavailable = this.sessionOperationError('configure', sessionId)
+    if (unavailable) return err(unavailable)
+    const entry = this.permissionBySession.get(sessionId)
+    if (!entry) return err(clientError('configure', 'INVALID_STATE', 'Unknown active session'))
+    entry.approvals = new SessionApprovals(mode)
+    return ok(undefined)
+  }
+
   setSessionTrustedMcpTools(
     sessionId: string,
     rules: AcpTrustedMcpRule[],
@@ -815,7 +856,7 @@ export class ClientSessions {
     }
     const unavailable = this.sessionOperationError('configure', sessionId)
     if (unavailable) return err(unavailable)
-    const entry = this.trustedMcpBySession.get(sessionId)
+    const entry = this.permissionBySession.get(sessionId)
     if (!entry) {
       return err(clientError('configure', 'INVALID_STATE', `Unknown active session: ${sessionId}`))
     }
@@ -828,6 +869,7 @@ export class ClientSessions {
     this.suppressedSessions.clear()
     this.replayingSessions.clear()
     this.globalSuppressionCount = 0
+    this.cancelling.clear()
     this.inflightTrackers.clear()
     this.permissions.cancel('connection_closed')
     this.elicitations.cancel('connection_closed')
@@ -840,7 +882,7 @@ export class ClientSessions {
   clear(): void {
     this.sessionLedger.clear()
     this.nativeSessionOptions.clear()
-    this.trustedMcpBySession.clear()
+    this.permissionBySession.clear()
     this.resources.clearSessionGuides()
     this.commandsCache.clear()
     this.suppressedSessions.clear()

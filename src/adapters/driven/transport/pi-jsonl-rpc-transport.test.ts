@@ -244,6 +244,14 @@ describe('PiJsonlRpcTransport & pi-native plugin', () => {
       expect(
         events.some((e) => e.type === 'tool_call' && e.toolCallId === 'tool-1' && e.status === 'completed'),
       ).toBe(true)
+
+      // In auto mode the command is confirmed, but only a human can choose a branch.
+      expect(session.setPermissionMode('auto').ok).toBe(true)
+      expect((await session.prompt('Run echo again')).ok).toBe(true)
+      expect(onPermissionRequest).toHaveBeenCalledTimes(3)
+      expect(permissionCalls[2]).toEqual(permissionCalls[1])
+      const calls = events.filter((event) => event.type === 'tool_call' && event.status === 'completed')
+      expect(calls).toHaveLength(2)
     } finally {
       await client.disconnect()
       rmSync(dir, { recursive: true, force: true })

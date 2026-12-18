@@ -25,7 +25,7 @@ import type {
   Result,
 } from '../../../domain/contracts'
 import type { AcpAvailableCommand } from '../../../domain/session/available-commands'
-import type { AcpTrustedMcpRule } from '../../../domain/session/permission'
+import type { AcpPermissionMode, AcpTrustedMcpRule } from '../../../domain/session/permission'
 import type { AcpAgentCapabilities } from '../../../domain/session/session-capabilities'
 import type { AcpSessionEventListener } from '../../../domain/session/session-events'
 import type {
@@ -137,6 +137,10 @@ export class AcpSessionHandle {
 
   async setMode(modeId: string): Promise<Result<unknown, AppError>> {
     return this.client.setSessionMode(this.sessionId, modeId)
+  }
+
+  setPermissionMode(mode: AcpPermissionMode): Result<void, AppError> {
+    return this.client.setSessionPermissionMode(this.sessionId, mode)
   }
 
   setTrustedMcpTools(rules: AcpTrustedMcpRule[]): Result<void, AppError> {
@@ -328,6 +332,10 @@ export class AcpClient {
     options?: AcpCompactSessionOptions,
   ): Promise<Result<unknown, AppError>> {
     return this.engine.compactSession(sessionId, options)
+  }
+
+  setSessionPermissionMode(sessionId: string, mode: AcpPermissionMode): Result<void, AppError> {
+    return this.engine.setSessionPermissionMode(sessionId, mode)
   }
 
   setSessionTrustedMcpTools(sessionId: string, rules: AcpTrustedMcpRule[]): Result<void, AppError> {

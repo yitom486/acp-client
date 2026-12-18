@@ -122,6 +122,16 @@ Antigravity CLI 使用运行时 `antigravity-cli`。终端登录可执行 `agy a
 #### `setMode(modeId: string): Promise<Result<unknown, AppError>>`
 调用 ACP `session/set_mode` 切换会话模式（与 `client.setSessionMode(sessionId, modeId)` 等价）。Sidecar 对应 `session/set_mode`。会话建连时 Agent 上报的 `modes`（`currentModeId`、`availableModes`）可通过 `session.modes` 读取。
 
+#### `setPermissionMode(mode: AcpPermissionMode): Result<void, AppError>`
+
+用 `client.createSession({ permissionMode: 'auto' })` 开启自动审批。会话中可调用 `session.setPermissionMode('manual')` 或 `client.setSessionPermissionMode(sessionId, 'manual')`。Sidecar 对应 `session/open` 的 `permissionMode` 和 `session/set_permission_mode` 的 `{ sessionId, permissionMode }`。
+
+- `manual` 为默认值，普通请求交给宿主。单独配置的 MCP 白名单仍生效，清空请用 `setTrustedMcpTools([])`。
+- `session` 将用户批准的结构化工具请求保存在当前会话内存中。除调用 ID 外，工具名、输入、选项等必须完全一致。最多记住 128 条，每条最多 4096 字符。缺少工具名或参数时仍需确认。
+- `auto` 会在运行中的会话里自动批准普通工具请求，包括执行命令和修改文件。仅在可信工作区开启。不会替你回答问题、确认安全警告或选择永久授权。没有唯一的 `allow_once` 选项时转交宿主，未设置回调则取消。
+
+重新设置模式会清空记忆。新开、恢复、分叉的会话默认使用 `manual`，模式切换不追溯已发出的请求。该设置不更改 Agent 原生模式、沙箱或系统权限。
+
 #### `setTrustedMcpTools(rules: AcpTrustedMcpRule[]): Result<void, AppError>`
 动态更新当前会话的受信任 MCP 工具白名单（与 `client.setSessionTrustedMcpTools(sessionId, rules)` 等价），即时生效，无需重启 Agent 进程。Sidecar 对应 `session/set_trusted_mcp_tools`。
 

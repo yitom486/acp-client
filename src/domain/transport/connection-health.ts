@@ -12,6 +12,8 @@ export interface AcpMcpHealthMonitor {
   readonly activeClients?: number
   readonly lastDiscoveredAt?: string | null
   readonly hasDiscoveredClient: boolean
+  /** May skip a restore only if discovery followed the most recent disconnect. */
+  needsRecovery?(since: number): boolean
   waitForDiscovery(after: number, signal: AbortSignal, timeoutMs?: number): Promise<void>
 }
 
@@ -21,6 +23,7 @@ export class McpConnectionHealth implements AcpMcpHealthMonitor {
   private listeners = new Set<() => void>()
   private discoveryCount = 0
   private disconnectCount = 0
+  private disconnectsAtDiscovery = 0
   private lastDiscoveredAtValue: string | null = null
 
   get discoveries(): number { return this.discoveryCount }
@@ -31,6 +34,7 @@ export class McpConnectionHealth implements AcpMcpHealthMonitor {
 
   discovered(client: object): void {
     this.clients.add(client)
+    this.disconnectsAtDiscovery = this.disconnectCount
     ++this.discoveryCount
     this.lastDiscoveredAtValue = new Date().toISOString()
     for (const listener of this.listeners) listener()
@@ -40,7 +44,9 @@ export class McpConnectionHealth implements AcpMcpHealthMonitor {
     if (this.clients.delete(client)) ++this.disconnectCount
   }
 
-  needsRecovery(since: number): boolean { return this.disconnectCount > since }
+  needsRecovery(since: number): boolean {
+    return this.disconnectCount > since && this.disconnectCount > this.disconnectsAtDiscovery
+  }
 
   waitForDiscovery(after: number, signal: AbortSignal, timeoutMs = 10_000): Promise<void> {
     return new Promise((resolve, reject) => {

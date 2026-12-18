@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.11] - 2026-12-18
+
+- Recognize MCP tools rediscovered by a runtime after a disconnect, including Codex rewinds. Older connections alone do not satisfy recovery.
+
 ## [0.4.10] - 2026-12-18
 
 - Add revocable manual, session and automatic approvals to the SDK and sidecar.

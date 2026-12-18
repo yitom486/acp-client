@@ -94,6 +94,12 @@ export class AcpMcpSessionRecovery {
     }
     const binding = this.sessions.get(sessionId)
     if (!binding || binding.monitor.disconnects <= binding.disconnects) return Promise.resolve()
+    // Some runtimes reconnect and list tools themselves, e.g. after a history rewind.
+    // A second resume can leave us waiting for a discovery that already happened.
+    if (binding.monitor.hasDiscoveredClient && binding.monitor.needsRecovery?.(binding.disconnects) === false) {
+      binding.disconnects = binding.monitor.disconnects
+      return Promise.resolve()
+    }
     const controller = new AbortController()
     const generation = this.generation
     // Publish the reservation before starting callbacks or RPC (including synchronous reentry).

@@ -82,6 +82,28 @@ describe('AcpMcpSessionRecovery', () => {
     expect(request.mock.calls.every(([, params]) => params.mcpServers.length === 1)).toBe(true)
   })
 
+  it('accepts spontaneous tool rediscovery after a disconnect without forcing another restore', async () => {
+    health.closed(client)
+    const newClient = {}
+    health.discovered(newClient)
+    await manager.ensureReady(sessionId)
+    expect(request).not.toHaveBeenCalled()
+    expect(events).toEqual([])
+
+    health.closed(newClient)
+    request.mockImplementation(async () => { health.discovered({}); return { sessionId } })
+    await manager.ensureReady(sessionId)
+    expect(request).toHaveBeenCalledOnce()
+  })
+
+  it('does not count an older surviving client as discovery after disconnect', async () => {
+    health.discovered({})
+    health.closed(client)
+    request.mockImplementation(async () => { health.discovered({}); return { sessionId } })
+    await manager.ensureReady(sessionId)
+    expect(request).toHaveBeenCalledOnce()
+  })
+
   it('does not mistake RPC success for rediscovered tools', async () => {
     health.closed(client)
     const checked = manager.ensureReady(sessionId).catch((error: unknown) => error)

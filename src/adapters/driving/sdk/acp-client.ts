@@ -60,6 +60,8 @@ export interface AcpClientOptions extends AcpClientEngineOptions {
   ports?: Partial<AcpClientEnginePorts>
 }
 
+import { sessionControls } from '../../../domain/session/session-capabilities'
+
 export class AcpSessionHandle {
   constructor(
     public readonly sessionId: string,
@@ -81,6 +83,10 @@ export class AcpSessionHandle {
   /** Live view, including model switches on this session only. */
   get capabilities(): AcpAgentCapabilities {
     return this.client.capabilitiesFor(this.sessionId)
+  }
+
+  get controls() {
+    return sessionControls(this.capabilities, this.client.runtimePlugin.dialect?.checkpointKind)
   }
 
   async prompt(promptText: string, options?: AcpPromptOptions): Promise<Result<unknown, AppError>> {

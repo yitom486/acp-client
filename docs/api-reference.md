@@ -489,3 +489,7 @@ if (opened.ok) {
 `restoreOrCreateAcpSession` 默认保留相同 MCP 描述符重试一次；第二次仍失败抛首次错误。禁止默认静默移除工具。
 只有明确允许无工具会话的调用方才设置 `preserveMcpOnRetry: false`，此时返回 `mcpServersAccepted: false`。
 `requestSessionWithResources` 拒绝原生扩展时只去掉扩展、保留 MCP；`isAuthenticationRequired` 不把 MCP 认证失败误报成 Agent 登录失败。
+
+### Session control discovery
+
+Read `handle.controls` or send `session/capabilities` with an active `sessionId`. Refresh after changing models. `steering: queue` requires host queuing. A tip fork accepts no checkpoint. A turn checkpoint uses Codex turn IDs, a message checkpoint uses Claude message IDs. Only `rewind: conversation` denotes conversation rollback. `files` changes workspace files and requires a separate user decision. For `provider`, consult the provider. `compact: plain` takes no instructions. Forked handles start with fresh approval decisions.

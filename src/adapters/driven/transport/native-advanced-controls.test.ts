@@ -297,6 +297,9 @@ describe('Codex & Claude native advanced capabilities & first-class session cont
 
       expect(notifications).toContain('account/updated')
       expect(events).toContainEqual(expect.objectContaining({ type: 'thread_goal', goal: { objective: 'Verify output' } }))
+      expect(session.controls).toMatchObject({ rewind: 'conversation', fork: 'checkpoint', steering: 'inject', compact: 'plain' })
+      expect(await session.rewind({ userMessageId: 'claude-only' })).toMatchObject({ ok: false })
+      expect(await session.compact({ instructions: 'never drop this' })).toMatchObject({ ok: false })
       const forked = await session.fork({ lastTurnId: 'turn-1' })
       expect(forked.ok).toBe(true)
       if (forked.ok) expect(forked.value.sessionId).toBe('thr-adv-forked')
@@ -392,6 +395,9 @@ describe('Codex & Claude native advanced capabilities & first-class session cont
       expect(events).toContainEqual(
         expect.objectContaining({ raw: expect.objectContaining({ update: expect.objectContaining({ sessionUpdate: 'compaction_update', status: 'completed' }) }) }),
       )
+      expect(session.controls).toMatchObject({ rewind: 'files', compact: 'instructions' })
+      expect(await session.fork({ beforeTurnId: 'codex-only' })).toMatchObject({ ok: false })
+      expect(await session.rewind({ numTurns: 1 })).toMatchObject({ ok: false })
       expect((await session.rewind({ userMessageId: 'msg-7' })).ok).toBe(true)
       const forked = await session.fork()
       expect(forked.ok).toBe(true)

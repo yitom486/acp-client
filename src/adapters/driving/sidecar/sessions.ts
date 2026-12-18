@@ -119,6 +119,7 @@ export class SidecarSessions {
             resourceReport: handle.resourceReport,
             ...(availableCommands ? { availableCommands } : {}),
             capabilities: handle.capabilities,
+            controls: handle.controls,
             configOptions: activeEntry.configOptions,
             modelOptions: extractModelOptions(activeEntry.configOptions),
           })
@@ -288,6 +289,14 @@ export class SidecarSessions {
         break
       }
 
+      case 'session/capabilities': {
+        const entry = this.active.get(params?.sessionId)
+        if (!entry) return sendSessionUnavailable(id, 'configure', params?.sessionId)
+        const { sessionId, capabilities, controls, modes, availableCommands } = entry.handle
+        sendResponse(id, { sessionId, capabilities, controls, modes, availableCommands: availableCommands ?? [] })
+        break
+      }
+
       case 'session/commands': {
         // Latest available_commands_update for a session (null = none received yet).
         const { sessionId } = params ?? {}
@@ -331,6 +340,8 @@ export class SidecarSessions {
         sendResponse(id, {
           sessionId: forkedHandle.sessionId,
           capabilities: forkedHandle.capabilities,
+          controls: forkedHandle.controls,
+          modes: forkedHandle.modes,
           configOptions: activeEntry.configOptions,
           modelOptions: extractModelOptions(activeEntry.configOptions),
         })

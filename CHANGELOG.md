@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.10] - 2026-12-18
+
+- Add revocable manual, session and automatic approvals to the SDK and sidecar.
+- Expose live session controls and distinguish Codex conversation history from Claude workspace files.
+- Reject incompatible fork, rewind and compaction parameters before dispatch.
+
 ## [0.4.8] - 2026-12-13
 
 ### Fixed

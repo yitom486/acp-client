@@ -709,7 +709,7 @@ export class ClientSessions {
     }
     const unavailable = this.sessionOperationError('steer', sessionId)
     if (unavailable) return err(unavailable)
-    if (this.connection.capabilities.steering !== 'inject') {
+    if (this.connection.capabilitiesFor(sessionId).steering !== 'inject') {
       return err(clientError('steer', 'ACP_UNSUPPORTED', 'Runtime does not support mid-turn steering'))
     }
     const prepared = this.preparePrompt('steer', sessionId, promptText, options)
@@ -726,9 +726,16 @@ export class ClientSessions {
     }
     const unavailable = this.sessionOperationError('fork_session', sessionId)
     if (unavailable) return err(unavailable)
-    if (this.connection.capabilities.fork === false) {
+    if (this.connection.capabilitiesFor(sessionId).fork === false) {
       return err(clientError('fork_session', 'ACP_UNSUPPORTED', 'Runtime does not support session forking'))
     }
+    const bounds = [options?.upToMessageId, options?.lastTurnId, options?.beforeTurnId].filter(v => v !== undefined)
+    if (bounds.length && (bounds.length > 1 || typeof bounds[0] !== 'string' || !bounds[0].trim()
+      || this.connection.capabilitiesFor(sessionId).fork !== 'checkpoint'
+      || (this.config.plugin.dialect?.checkpointKind === 'message' && !options?.upToMessageId))) {
+      return err(clientError('fork_session', 'INVALID_ARGUMENT', 'Invalid fork boundary for this runtime'))
+    }
+    const generation = this.connection.generation
     const res = await this.connection.request<Record<string, unknown>>('fork_session', ACP_METHODS.sessionFork, {
       sessionId,
       ...(options?.cwd ? { cwd: options.cwd } : {}),
@@ -738,7 +745,10 @@ export class ClientSessions {
     })
     if (!res.ok) return res
     const forkedId = typeof res.value?.sessionId === 'string' ? res.value.sessionId : ''
-    if (!forkedId) {
+    if (generation !== this.connection.generation || !this.sessionLedger.has(sessionId)) {
+      return err(clientError('fork_session', 'CANCELLED', 'Source session changed during fork'))
+    }
+    if (!forkedId.trim() || forkedId === sessionId || this.sessionLedger.has(forkedId)) {
       return err(clientError('fork_session', 'ACP_PROTOCOL_ERROR', 'Agent did not return a forked sessionId'))
     }
     const prevLedger = this.sessionLedger.get(sessionId)
@@ -760,6 +770,8 @@ export class ClientSessions {
     return ok({
       sessionId: forkedId,
       restoreMethod: 'new',
+      ...(res.value.modes && typeof res.value.modes === 'object'
+        ? { modes: res.value.modes as AcpSessionOpened['modes'] } : {}),
       configOptions: res.value.configOptions,
       resourceReport,
       openReport: {
@@ -785,8 +797,17 @@ export class ClientSessions {
     if (this.inflightTrackers.has(sessionId)) {
       return err(clientError('rewind_session', 'INVALID_STATE', 'Wait for the active prompt before rewinding'))
     }
-    if (!this.connection.capabilities.rewind) {
+    if (!this.connection.capabilitiesFor(sessionId).rewind) {
       return err(clientError('rewind_session', 'ACP_UNSUPPORTED', 'Runtime does not support session rewind'))
+    }
+    const kind = this.config.plugin.dialect?.checkpointKind
+    const bounds = [options?.userMessageId, options?.checkpointId, options?.beforeTurnId].filter(v => v !== undefined)
+    if (bounds.length > 1 || bounds.some(v => typeof v !== 'string' || !v.trim())
+      || (options?.dryRun !== undefined && typeof options.dryRun !== 'boolean')
+      || (options?.numTurns !== undefined && (bounds.length || !Number.isSafeInteger(options.numTurns) || options.numTurns < 1))
+      || (kind === 'turn' && options?.userMessageId !== undefined)
+      || (kind === 'message' && !(options?.userMessageId || options?.checkpointId))) {
+      return err(clientError('rewind_session', 'INVALID_ARGUMENT', 'Invalid rewind boundary for this runtime'))
     }
     const generation = this.connection.generation
     this.mutatingSessions.add(sessionId)
@@ -817,8 +838,17 @@ export class ClientSessions {
     }
     const unavailable = this.sessionOperationError('compact_session', sessionId)
     if (unavailable) return err(unavailable)
-    if (!this.connection.capabilities.compaction) {
+    if (!this.connection.capabilitiesFor(sessionId).compaction) {
       return err(clientError('compact_session', 'ACP_UNSUPPORTED', 'Runtime does not support session compaction'))
+    }
+    if (options?.instructions !== undefined && typeof options.instructions !== 'string') {
+      return err(clientError('compact_session', 'INVALID_ARGUMENT', 'Expected text instructions'))
+    }
+    if (options?.instructions?.trim() && !this.connection.capabilitiesFor(sessionId).compactionInstructions) {
+      return err(clientError('compact_session', 'ACP_UNSUPPORTED', 'Runtime does not accept compaction instructions'))
+    }
+    if (this.inflightTrackers.has(sessionId)) {
+      return err(clientError('compact_session', 'INVALID_STATE', 'Wait for the active prompt before compacting'))
     }
     const compactCommand = this.config.plugin.dialect?.compactCommand
     if (compactCommand && !this.config.plugin.transport) {

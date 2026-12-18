@@ -123,6 +123,7 @@ export const codexNativeRuntimePlugin: AcpRuntimePlugin = {
     probeQuota: (options) => probeCodexQuota({ ...options, runtimeId: 'codex-native' }),
   },
   dialect: {
+    checkpointKind: 'turn',
     transformPermissionRequest: ({ params }) => {
       const toolCall = params.toolCall
       const id =

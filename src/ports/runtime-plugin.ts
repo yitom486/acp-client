@@ -154,6 +154,8 @@ export interface RuntimeDialectExtensionRequestContext {
  * standard domain semantics without leaking vendor conditionals into core.
  */
 export interface RuntimeDialectCapability {
+  /** Describes checkpoint semantics, never grants an unavailable capability. */
+  checkpointKind?: 'turn' | 'message'
   /** Extra client handshake metadata needed to opt into provider extensions. */
   clientMetadata?: Readonly<Record<string, unknown>>
   /** Provider-specific inbound methods, dispatched after built-in ACP handlers. */

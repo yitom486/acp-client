@@ -309,6 +309,7 @@ export const claudeNativeRuntimePlugin: AcpRuntimePlugin = {
     probeQuota: (options) => probeClaudeQuota({ ...options, runtimeId: options?.runtimeId ?? 'claude-native' }),
   },
   dialect: {
+    checkpointKind: 'message',
     transformPermissionRequest: ({ params }) => {
       const toolCall = params.toolCall
       const id =

@@ -137,3 +137,17 @@ export function parsePromptCapabilities(caps: Record<string, unknown>): AcpPromp
     embeddedContext: raw.embeddedContext === true,
   }
 }
+
+/** Describe what a host can safely offer. An unknown rewind must not be labelled as undoing a turn. */
+export function sessionControls(caps: AcpAgentCapabilities, checkpoint?: 'turn' | 'message') {
+  return {
+    steering: caps.steering,
+    fork: caps.fork,
+    checkpoint: caps.fork === 'checkpoint' ? checkpoint ?? null : null,
+    compact: !caps.compaction ? false : caps.compactionInstructions ? 'instructions' : 'plain',
+    rewind: !caps.rewind ? false : checkpoint === 'turn' ? 'conversation' :
+      checkpoint === 'message' ? 'files' : 'provider',
+    approval: caps.approvalEnforcement,
+  } as const
+}
+export type AcpSessionControls = ReturnType<typeof sessionControls>

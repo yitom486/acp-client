@@ -121,6 +121,16 @@ export class AcpMcpSessionRecovery {
         throw new AcpMcpRecoveryCancelledError('MCP recovery cancelled or ACP connection changed')
       }
     }
+    const confirmDiscovery = (after: number, method: string) => {
+      valid()
+      // The new transport can close between the discovery callback and this continuation.
+      if (monitor.discoveries <= after) throw new Error('MCP tools were not rediscovered during recovery')
+      if (!monitor.hasDiscoveredClient || monitor.needsRecovery?.(binding.disconnects)) {
+        throw new Error('MCP transport closed again during recovery')
+      }
+      binding.disconnects = monitor.disconnects
+      this.emit({ type: 'discovered', sessionId, method })
+    }
     let suppressed = false
     try {
       valid()
@@ -158,10 +168,7 @@ export class AcpMcpSessionRecovery {
             timeoutMs,
             () => new McpDiscoveryTimeoutError('Timed out waiting for the agent to rediscover MCP tools'),
           )
-          valid()
-          if (!monitor.hasDiscoveredClient) throw new Error('MCP transport closed again during recovery')
-          binding.disconnects = monitor.disconnects
-          this.emit({ type: 'discovered', sessionId, method })
+          confirmDiscovery(after, method)
           return
         } catch (error) {
           valid()
@@ -170,6 +177,7 @@ export class AcpMcpSessionRecovery {
           if (error instanceof RecoveryInvariantError) throw error
           if (method === methods.at(-1)) {
             if (sawDiscoveryTimeout && this.options.onRestartProcess) {
+              const beforeRestart = monitor.discoveries
               await this.options.onRestartProcess({
                 sessionId,
                 cwd: binding.cwd,
@@ -178,10 +186,7 @@ export class AcpMcpSessionRecovery {
                 monitor,
                 signal: controller.signal,
               })
-              valid()
-              if (!monitor.hasDiscoveredClient) throw new Error('MCP transport closed again during recovery')
-              binding.disconnects = monitor.disconnects
-              this.emit({ type: 'discovered', sessionId, method: 'cold-restart' })
+              confirmDiscovery(beforeRestart, 'cold-restart')
               return
             }
             throw new Error(`MCP recovery failed; reconnect the agent: ${error instanceof Error ? error.message : 'unknown error'}`)

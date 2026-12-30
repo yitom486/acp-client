@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.12] - 2026-12-30
+
+### Fixed
+- MCP recovery now checks that tools were listed after the latest disconnect. A surviving older connection can no longer mask a failed reconnect or cold restart. A failed recovery keeps the session eligible for retry on the next prompt.
+
 ## [0.4.11] - 2026-12-18
 
 - Recognize MCP tools rediscovered by a runtime after a disconnect, including Codex rewinds. Older connections alone do not satisfy recovery.

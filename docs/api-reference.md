@@ -477,7 +477,8 @@ if (opened.ok) {
 - 新建/加载/恢复成功后 register({ sessionId, cwd, mcpServers, sessionMeta, monitor })，保存描述符快照及当前断连序号。
 - 每次真正发送 prompt 前 await ensureReady(sessionId)。发现绑定后的连接关闭则仅尝试同一会话 resume→load，不调用 session/new，不重发用户消息。
 - 每次恢复 RPC 默认限时 120 秒，工具发现默认限时 10 秒；RPC 的可选第三参 AbortSignal 可透传给底层 ACP cancellationSignal。取消会释放本地等待，即使调用方未实现远端取消。
-- 成功必须观察到本次尝试之后新的 tools/list 且存在存活连接；仅 RPC 成功不会清除断连标记。新绑定的懒启动会话不受旧连接断开影响。
+- 内置监测器要求本次恢复开始后、最近一次断线之后有新的 `tools/list` 成功记录。若刚列出工具的连接随即断开，仍在线的旧连接不能证明恢复成功。新绑定的懒启动会话不受旧连接断开影响。
+- 使用 `onMcpColdRestart` 时，宿主应等新进程成功列出工具并更新监测器后再返回。恢复失败会阻止本轮消息发送，下次发送时 SDK 会再次检查。自定义监测器可实现 `needsRecovery(since)`，让 SDK 在恢复完成前复查断线与工具发现的先后顺序。
 - 同会话并发恢复合并；其他会话在恢复期间拒绝发送，避免历史回放压制吞掉正常回复。宿主应在恢复期间阻止新建/加载会话，可检查 isRecovering。
 - cancel(sessionId) 取消该会话恢复；reset() 用于连接销毁/切换，撤销旧绑定与待决恢复。客户端门面 disconnect() 自动执行 reset。
 - 恢复期间 onSuppressUpdates(true/false) 用于隔离历史回放；onEvent 只含类型、会话 ID 与方法名，不含环境、令牌、工具参数或输出。

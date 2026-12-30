@@ -57,7 +57,8 @@ export class McpConnectionHealth implements AcpMcpHealthMonitor {
       }
       const abort = () => { cleanup(); reject(new Error('MCP discovery cancelled')) }
       const check = () => {
-        if (this.discoveries <= after || !this.hasDiscoveredClient) return
+        // The client that listed tools may have closed while the restore RPC was in flight.
+        if (this.discoveries <= after || !this.hasDiscoveredClient || this.disconnectsAtDiscovery !== this.disconnectCount) return
         cleanup()
         resolve()
       }

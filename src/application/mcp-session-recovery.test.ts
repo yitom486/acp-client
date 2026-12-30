@@ -104,6 +104,57 @@ describe('AcpMcpSessionRecovery', () => {
     expect(request).toHaveBeenCalledOnce()
   })
 
+  it('ignores a discovery that closed before waiting even when an older client survives', async () => {
+    const after = health.discoveries
+    const transient = {}
+    health.discovered(transient)
+    health.closed(transient)
+
+    const controller = new AbortController()
+    const waiting = health.waitForDiscovery(after, controller.signal)
+    controller.abort()
+    await expect(waiting).rejects.toThrow('cancelled')
+  })
+
+  it('rechecks a discovery that closed before resume completed and falls back to load', async () => {
+    health.discovered({})
+    health.closed(client)
+    request.mockImplementation(async (method: string) => {
+      if (method === 'session/load') health.discovered({})
+      return { sessionId }
+    })
+    const pending = manager.ensureReady(sessionId)
+    await flush()
+    const transient = {}
+    health.discovered(transient)
+    health.closed(transient)
+    await pending
+    expect(request.mock.calls.map(([method]) => method)).toEqual(['session/resume', 'session/load'])
+    expect(events.filter(event => event.type === 'discovered')).toEqual([
+      { type: 'discovered', sessionId, method: 'session/load' },
+    ])
+  })
+
+  it('rejects a cold restart that leaves only an older client and retries on the next prompt', async () => {
+    const restart = vi.fn(async () => {})
+    const recovery = new AcpMcpSessionRecovery({
+      request,
+      getCapabilities: () => ({ resume: true, load: false }),
+      isConnected: () => true,
+      onRestartProcess: restart,
+    })
+    recovery.register({ sessionId, cwd: '/workspace', mcpServers: servers, monitor: health })
+    health.discovered({})
+    health.closed(client)
+    vi.spyOn(health, 'waitForDiscovery').mockRejectedValueOnce(new McpDiscoveryTimeoutError())
+    await expect(recovery.ensureReady(sessionId)).rejects.toThrow('MCP tools were not rediscovered')
+    expect(restart).toHaveBeenCalledOnce()
+
+    request.mockImplementation(async () => { health.discovered({}); return { sessionId } })
+    await recovery.ensureReady(sessionId)
+    expect(request).toHaveBeenCalledTimes(2)
+  })
+
   it('does not mistake RPC success for rediscovered tools', async () => {
     health.closed(client)
     const checked = manager.ensureReady(sessionId).catch((error: unknown) => error)
